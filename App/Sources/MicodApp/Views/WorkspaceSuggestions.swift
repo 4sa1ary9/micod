@@ -97,7 +97,7 @@ struct WorkspaceSuggestions: View {
                 let created = try await model.changeWorkspaces { library in
                     try library.createWorkspaces(from: chosen).first?.id
                 }
-                if created { dismiss() }
+                if created != nil { dismiss() }
             } catch {
                 await loadRoots()
                 self.error = error.localizedDescription

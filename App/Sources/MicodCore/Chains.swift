@@ -122,34 +122,53 @@ extension SessionLibrary {
         }
     }
 
-    private static let chainSummariesSQL = """
+    static let chainSummariesSQL = """
         WITH activity AS (
             SELECT chain_id, count(*) AS task_count, max(status = 'running') AS running, max(status = 'queued') AS queued
             FROM task GROUP BY chain_id
+        ), pending AS (
+            SELECT DISTINCT chain_id FROM plan WHERE status = 'pending'
         )
         SELECT c.*, coalesce(a.task_count, 0) AS task_count,
+            p.chain_id IS NOT NULL AS has_pending_plan, finished.status AS last_finished_status,
             CASE
                 WHEN a.running THEN 'running'
                 WHEN a.queued THEN 'queued'
-                WHEN EXISTS (SELECT 1 FROM plan WHERE chain_id = c.id AND status = 'pending') THEN 'pending'
-                ELSE coalesce((SELECT status FROM task WHERE chain_id = c.id AND status IN ('done', 'failed', 'canceled')
-                               ORDER BY ended_at DESC, rowid DESC LIMIT 1), 'idle')
+                WHEN p.chain_id IS NOT NULL THEN 'pending'
+                ELSE coalesce(finished.status, 'idle')
             END AS chain_status
         FROM chain c LEFT JOIN activity a ON a.chain_id = c.id
+        LEFT JOIN pending p ON p.chain_id = c.id
+        LEFT JOIN task finished ON finished.rowid = (
+            SELECT rowid FROM task WHERE chain_id = c.id AND status IN ('done', 'failed', 'canceled')
+            ORDER BY ended_at DESC, rowid DESC LIMIT 1
+        )
         """
 
-    private static func chainTasks(_ db: Database, id: String) throws -> [TaskRecord] {
+    static func chainTasks(_ db: Database, id: String) throws -> [TaskRecord] {
         try TaskRecord.fetchAll(db, sql: "SELECT * FROM task WHERE chain_id = ? ORDER BY rowid", arguments: [id])
     }
 
-    private static func confirmedPlan(_ db: Database, id: String) throws -> [PlanNode] {
+    static func confirmedPlan(_ db: Database, id: String) throws -> [PlanNode] {
         let json = try String.fetchOne(db, sql: """
             SELECT nodes_json FROM plan WHERE chain_id = ? AND status = 'confirmed' ORDER BY version DESC LIMIT 1
             """, arguments: [id])
         return try json.map(PlanNode.decode) ?? []
     }
 
-    private static func groupNodes(tasks: [TaskRecord], plan: [PlanNode]) -> [ChainNode] {
+    /// micod 派出的子会话 → 链路节点标题（方案节点标题，没有方案时取任务说明的第一句）。
+    static func launchedSessionTitles(_ db: Database) throws -> [String: String] {
+        var titles: [String: String] = [:]
+        for chainID in try String.fetchAll(db, sql: "SELECT DISTINCT chain_id FROM task WHERE child_session_id IS NOT NULL") {
+            let nodes = groupNodes(tasks: try chainTasks(db, id: chainID), plan: try confirmedPlan(db, id: chainID))
+            for node in nodes {
+                for case let id? in node.rounds.map(\.childSessionId) where titles[id] == nil { titles[id] = node.title }
+            }
+        }
+        return titles
+    }
+
+    static func groupNodes(tasks: [TaskRecord], plan: [PlanNode]) -> [ChainNode] {
         var heads: [String: String] = [:]
         var rounds: [String: [TaskRecord]] = [:]
         for task in tasks {

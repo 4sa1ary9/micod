@@ -75,14 +75,19 @@ extension SessionSources {
                 let content = (row["message"] as? HistoryJSON)?["content"]
                 let messageTime = ts ?? end ?? 0
                 if header.type == "user" {
+                    // Claude Code 以用户身份注入的后台通知和系统提醒不是用户发的消息，归入工具结果，阅读时折叠在处理过程里。
+                    let injected = ["<task-notification>", "<system-reminder>"]
                     if let text = content as? String {
                         let prefixes = ["<command-name>", "<command-message>", "<local-command-"]
-                        if !prefixes.contains(where: text.hasPrefix) {
+                        if injected.contains(where: text.hasPrefix) {
+                            transcript.append(.tool, .toolResult, text, at: messageTime)
+                        } else if !prefixes.contains(where: text.hasPrefix) {
                             transcript.append(.user, .text, text, at: messageTime)
                         }
                     } else if let blocks = content as? [HistoryJSON] {
-                        let userText = blocks.filter { $0["type"] as? String == "text" }
-                        transcript.append(.user, .text, historyText(userText), at: messageTime)
+                        let userText = historyText(blocks.filter { $0["type"] as? String == "text" })
+                        let isInjected = userText.map { text in injected.contains(where: text.hasPrefix) } ?? false
+                        transcript.append(isInjected ? .tool : .user, isInjected ? .toolResult : .text, userText, at: messageTime)
                         for block in blocks where block["type"] as? String == "tool_result" {
                             let textBlocks = (block["content"] as? [HistoryJSON])?.filter { $0["type"] as? String == "text" }
                             transcript.append(.tool, .toolResult, historyText(textBlocks ?? block["content"]), at: messageTime)
@@ -134,7 +139,11 @@ extension SessionSources {
                 let subagent = sourceJSON?["subagent"] as? HistoryJSON
                 let spawn = subagent?["thread_spawn"] as? HistoryJSON
                 let parent = sourceJSON == nil ? row["attached_thread_parent_id"] as String? : spawn?["parent_thread_id"] as? String
-                let title = nonempty(row["name"]) ?? nonempty(row["title"]) ?? nonempty(row["first_user_message"]) ?? "（无标题）"
+                // Codex 派生的子代理没有标题，退回它的任务路径（如 /root/verify_multiply）或代号。
+                let spawnName = (spawn?["agent_path"] as? String).flatMap { nonempty($0.split(separator: "/").last.map(String.init)) }
+                    ?? nonempty(spawn?["agent_nickname"] as? String)
+                let title = nonempty(row["name"]) ?? nonempty(row["title"]) ?? nonempty(row["first_user_message"])
+                    ?? spawnName ?? "（无标题）"
                 let path: String = row["rollout_path"] ?? ""
                 let start = try row.decode(Double.self, forColumn: "created_ms") / 1000
                 let end = try row.decode(Double.self, forColumn: "updated_ms") / 1000

@@ -138,3 +138,44 @@ private func populateChains(_ store: TaskStore) throws {
     #expect(matches["codex:peer-session"]?.chainID == "peer")
     #expect(matches["codex:peer-session"]?.title == "并发链路")
 }
+
+@Test func sessionGroupsMergeNativeAndDelegatedChildrenUnderTheRootWorkspace() throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let store = try TaskStore(home: home.url)
+    try populateChains(store)
+    try store.pool.write { db in
+        try db.execute(sql: """
+            INSERT INTO workspace (id, name, roots_json, git_remotes_json, created_at)
+            VALUES ('other', '另一个项目', '[]', '[]', 0);
+            UPDATE task SET child_session_id = NULL WHERE id = 'last';
+            UPDATE task SET status = 'failed', child_session_id = 'nested',
+                            ended_at = '1970-01-01 00:00:08' WHERE id = 'child';
+            INSERT INTO session (id, agent, native_id, workspace_id, cwd, title, started_at, updated_at,
+                                 origin, parent_session_id, source_path, message_count)
+            VALUES ('claude:root-session', 'claude', 'root-session', 'w', '', '根会话', 1, 2, 'indexed', NULL, '', 0),
+                   ('claude:native', 'claude', 'native', 'other', '', '原生子会话', 1, 3, 'indexed', 'claude:root-session', '', 0),
+                   ('codex:codex-session', 'codex', 'codex-session', 'other', '', '续接会话', 1, 6, 'launched', NULL, '', 0),
+                   ('opencode:nested', 'opencode', 'nested', NULL, '', '二层委派', 1, 9, 'launched', 'codex:codex-session', '', 0),
+                   ('opencode:open-session', 'opencode', 'open-session', 'w', '', '另一项任务', 1, 5, 'launched', NULL, '', 0),
+                   ('codex:standalone', 'codex', 'standalone', 'other', '', '普通会话', 1, 4, 'indexed', NULL, '', 0);
+            """)
+    }
+    let library = try SessionLibrary(environment: home.environment)
+    let groups = try library.sessionGroups()
+    #expect(groups["w"]?.map(\.id) == ["claude:root-session"])
+    #expect(groups["other"]?.map(\.id) == ["codex:standalone"])
+    #expect(groups[nil] == nil)
+    let group = try #require(groups["w"]?.first)
+    #expect(group.updatedAt == 9)
+    #expect(group.chainStatus == .running)
+    #expect(group.lastTaskFailed)
+    #expect(group.hasPendingPlan)
+    #expect(group.root.children.map(\.id) == ["codex:codex-session", "opencode:open-session", "claude:native"])
+    let delegated = try #require(group.root.children.first)
+    #expect(delegated.depth == 1)
+    #expect(delegated.status == .running)
+    #expect(delegated.children.map(\.id) == ["opencode:nested"])
+    #expect(delegated.children.map(\.depth) == [2])
+    #expect(delegated.children.map(\.status) == [.failed])
+}

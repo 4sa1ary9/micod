@@ -117,16 +117,6 @@ public struct SessionLibrary: Sendable {
                           arguments: [sessionID])
     }
 
-    public func childSessionCounts() throws -> [String: Int] {
-        try store.pool.read { db in
-            let rows = try Row.fetchAll(db, sql: """
-                SELECT parent_session_id, count(*) AS count FROM session
-                WHERE parent_session_id IS NOT NULL GROUP BY parent_session_id
-                """)
-            return Dictionary(uniqueKeysWithValues: rows.map { ($0["parent_session_id"], $0["count"]) })
-        }
-    }
-
     public func session(id: String) throws -> Session? {
         try fetchSessions("SELECT * FROM session WHERE id = ?", arguments: [id]).first
     }

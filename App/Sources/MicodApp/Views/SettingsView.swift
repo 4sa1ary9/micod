@@ -115,7 +115,7 @@ private struct WorkspaceSettings: View {
             number += 1
         }
         let newName = name
-        save(selectCreated: true) { library in try library.createWorkspace(name: newName, roots: []).id }
+        save { library in try library.createWorkspace(name: newName, roots: []).id }
     }
 
     private func updateWorkspace(_ id: String, _ name: String?, _ roots: [String]?, _ remotes: [String]?) {
@@ -125,14 +125,10 @@ private struct WorkspaceSettings: View {
         }
     }
 
-    private func save(selectCreated: Bool = false, _ change: @escaping @Sendable (SessionLibrary) throws -> String?) {
+    private func save(_ change: @escaping @Sendable (SessionLibrary) throws -> String?) {
         Task {
             do {
-                if try await model.changeWorkspaces(change), case let .workspace(id) = model.scope {
-                    if selectCreated || selection == nil || !model.workspaces.contains(where: { $0.id == selection }) {
-                        selection = id
-                    }
-                }
+                if let id = try await model.changeWorkspaces(change) { selection = id }
             } catch {
                 self.error = error.localizedDescription
             }

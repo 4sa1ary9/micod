@@ -91,16 +91,17 @@
 | Agent | 来源 | 会话 ID | 工作目录 | 标题 | 父子关系 |
 |---|---|---|---|---|---|
 | Claude Code | `~/.claude/projects/<编码路径>/<id>.jsonl` | 文件名 | 文件中第一个非空 `cwd` | 最后一条 `custom-title` > 最后一条 `summary` > 首条用户消息首行（截断 80 字） | 子代理在 `<id>/subagents/agent-<agentId>.jsonl`，ID 记为 `<id>/<agentId>`，标题取同名 `.meta.json` 的 `description` |
-| Codex | `~/.codex/state_5.sqlite` 的 `threads` 表 + `rollout_path` 指向的 JSONL | `threads.id` | `threads.cwd` | `name` > `title` > `first_user_message` | `source` 为 JSON 时取 `subagent.thread_spawn.parent_thread_id`，否则取 `attached_thread_parent_id` |
+| Codex | `~/.codex/state_5.sqlite` 的 `threads` 表 + `rollout_path` 指向的 JSONL | `threads.id` | `threads.cwd` | `name` > `title` > `first_user_message` > 子代理的 `agent_path` 末段或 `agent_nickname` | `source` 为 JSON 时取 `subagent.thread_spawn.parent_thread_id`，否则取 `attached_thread_parent_id` |
 | OpenCode | `~/.local/share/opencode/opencode.db`：`session_v2`、`session_message`、`session_part` 三张表 | `session_v2.id` | `directory` | `title` | `parent_id` |
 | Antigravity | `~/.gemini/antigravity/conversation_summaries.db`（桌面应用和 IDE）和 `~/.gemini/antigravity-cli/conversation_summaries.db`（`agy` 命令行），都是 `conversation_summaries` 表 | `conversation_id` | `workspace_uris`（JSON 数组的 `file://` URI）的第一个 | `title`，为空取 `preview` 首行 | `parent_conversation_id`（空串表示无） |
 
 - 会话在 micod 中的 ID 为 `<agent>:<原生 ID>`，agent 取登记表的 id（Antigravity 为 `agy`）。
+- micod 派出的子会话（task 表中的 `child_session_id`），首条消息以子 Agent 前置说明开头，标题改用链路中的节点标题（方案节点标题，没有方案时取任务说明的第一句），与调用树一致。
 - Claude Code 和 Codex 的桌面应用与命令行共用上述存储，不需要单独处理。
 - Claude 被续接或分叉出的会话会复制子代理记录，agentId 会重复，所以子代理的原生 ID 带上父会话 ID。
 - 统一消息模型：`role`（user / assistant / tool）、`kind`（text / tool_call / tool_result / thinking）、`text`、`ts`。工具调用只保留名称和简短参数摘要（优先取 command、cmd、file_path、path、pattern、query、description，截断 200 字），工具结果截断到 4000 个字符，以免索引膨胀。
 - 各家消息的取舍：
-  - **Claude**：只看 `type` 为 user / assistant 的行；跳过 `isMeta`、主会话文件中的 `isSidechain` 行，以及以 `<command-name>`、`<command-message>`、`<local-command-` 开头的用户行；空的 thinking（真实数据中常见，只有签名）不入库。体积很大的 `attachment`、`api-request` 行先按顶层 `type` 字段预判，不做 JSON 解码。
+  - **Claude**：只看 `type` 为 user / assistant 的行；跳过 `isMeta`、主会话文件中的 `isSidechain` 行，以及以 `<command-name>`、`<command-message>`、`<local-command-` 开头的用户行；以 `<task-notification>`、`<system-reminder>` 开头的用户行是 Claude Code 注入的通知，记为工具结果，不作为用户消息；空的 thinking（真实数据中常见，只有签名）不入库。体积很大的 `attachment`、`api-request` 行先按顶层 `type` 字段预判，不做 JSON 解码。
   - **Codex**：只看 `response_item` 行。用户消息按 `internal_chat_message_metadata_passthrough.content_item_kinds` 只保留 `user.text` 段；没有该字段的旧数据，跳过 AGENTS.md、环境上下文、权限说明等段。`reasoning` 只取 `summary` 文本（只有加密内容时跳过）。`function_call` / `custom_tool_call` 为工具调用，对应的 `*_output` 为工具结果。子代理之间的 `agent_message` 是加密的，跳过。
   - **OpenCode**：`session_message` 中 type 为 user 的取 `data.text`；assistant 的正文在 `session_part`：`text`、`reasoning`、`tool`（`state.input` 为调用，`state.content` 或 `state.output` 为结果）。`synthetic`、`system`、`idle` 类型跳过。
   - **Antigravity**：只取元数据。桌面应用未运行时，库是 WAL 格式但没有 `-shm` / `-wal` 文件，`mode=ro` 打开会报 SQLITE_CANTOPEN，此时改用 `immutable=1` 打开。对话正文在两个目录各自的 `conversations/<id>.db` 中，以 protobuf 存储，第一版不解析；需要时可以参考 Codeg 的 `codeg-history/src/parsers/antigravity`（Apache-2.0）。

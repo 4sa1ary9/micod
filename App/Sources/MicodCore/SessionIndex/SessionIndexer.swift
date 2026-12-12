@@ -50,9 +50,8 @@ public struct SessionIndexer: Sendable {
             defer { if changed { notify_post("app.micod.changed") } }
             let store = library.store
             var matcher = try WorkspaceMatcher(library.workspaces())
-            let launched = try store.pool.read { db in
-                try Set(String.fetchAll(db, sql: "SELECT child_session_id FROM task WHERE child_session_id IS NOT NULL"))
-            }
+            // micod 派出的子会话 → 链路节点标题。
+            let launched = try store.pool.read(SessionLibrary.launchedSessionTitles)
             let previous = try Dictionary(uniqueKeysWithValues: library.indexStatus().map { ($0.agent, $0) })
             let readers: [(String, (inout AgentSessionSync) throws -> Void)] = [
                 ("claude", sources.readClaude), ("codex", sources.readCodex),
@@ -113,7 +112,7 @@ struct AgentSessionSync {
     let agent: String
     let store: TaskStore
     var matcher: WorkspaceMatcher
-    let launched: Set<String>
+    let launched: [String: String]
     let full: Bool
     private let existing: [String: IndexedSession]
     var seen: Set<String> = []
@@ -123,7 +122,7 @@ struct AgentSessionSync {
     private(set) var updated = 0
     private(set) var removed = 0
 
-    init(agent: String, store: TaskStore, matcher: WorkspaceMatcher, launched: Set<String>, full: Bool) throws {
+    init(agent: String, store: TaskStore, matcher: WorkspaceMatcher, launched: [String: String], full: Bool) throws {
         self.agent = agent
         self.store = store
         self.matcher = matcher
@@ -158,7 +157,13 @@ struct AgentSessionSync {
         var session = update.session
         session.workspaceID = !full && old?.session.cwd == session.cwd
             ? old?.session.workspaceID : matcher.workspaceID(for: session.cwd)
-        session.origin = launched.contains(nativeID) ? .launched : .indexed
+        if let title = launched[nativeID] {
+            session.origin = .launched
+            // 子会话的第一条消息以前置说明开头，标题改用链路里的节点标题，与调用树一致。
+            session.title = title
+        } else {
+            session.origin = .indexed
+        }
         session.messageCount = update.messages?.count ?? old?.session.messageCount ?? 0
         guard full || old?.session != session || old?.position != update.position || update.messages != nil else { return }
         try store.pool.write { db in

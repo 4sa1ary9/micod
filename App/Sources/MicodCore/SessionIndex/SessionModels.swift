@@ -19,7 +19,7 @@ public struct Session: Sendable, Identifiable, Equatable {
     public let nativeID: String
     public internal(set) var workspaceID: String?
     public let cwd: String
-    public let title: String
+    public internal(set) var title: String
     public let startedAt: TimeInterval
     public let updatedAt: TimeInterval
     public internal(set) var origin: SessionOrigin = .indexed
