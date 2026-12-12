@@ -70,7 +70,7 @@ extension SessionSources {
                 summary = try historyObject(data())["summary"] as? String
             case "user", "assistant":
                 let row = try historyObject(data())
-                guard row["isMeta"] as? Bool != true,
+                guard row["isMeta"] as? Bool != true, row["isCompactSummary"] as? Bool != true,
                       parent != nil || row["isSidechain"] as? Bool != true else { return }
                 let content = (row["message"] as? HistoryJSON)?["content"]
                 let messageTime = ts ?? end ?? 0

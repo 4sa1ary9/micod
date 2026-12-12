@@ -104,15 +104,13 @@ struct SessionReader: View {
     let reading: ReadingSession
     var showsHeader = true
 
-    @AppStorage("showThinking") private var showThinking = false
     @AppStorage("showOrchestration") private var showPanel = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var childrenExpanded = false
-    @State private var expandedTurns: [Int: Bool] = [:]
+    @State private var expandedTurns: Set<Int> = []
     @State private var expandedEntries: Set<Int> = []
-    @State private var expandedUsers: Set<Int> = []
+    @State private var expandedUser: Int?
     @State private var highlightedMessage: Int?
-    @State private var revealedThinking: Int?
 
     private enum Anchor: Hashable { case turn(Int), message(Int) }
 
@@ -136,45 +134,28 @@ struct SessionReader: View {
                                     onClose: { model.closeTerminal(for: session.id) }, onError: model.report)
             } else {
                 controls
-                HStack(spacing: 0) {
-                    VStack(spacing: 0) {
-                        transcript
-                        if let draft { SessionComposer(app: model, reading: reading, draft: draft) }
-                    }
+                transcript.overlay(alignment: .topTrailing) {
                     if showPanel, !model.showingChain, let chain = reading.chain {
-                        Divider()
                         ChainView(model: model, chain: chain, compact: true)
-                            .frame(minWidth: 300, idealWidth: 320, maxWidth: 340)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(maxWidth: 340)
+                            .background(.regularMaterial)
+                            .clipShape(.rect(cornerRadius: 16))
+                            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.quaternary).allowsHitTesting(false) }
+                            .shadow(color: .black.opacity(0.16), radius: 12, y: 5)
+                            .padding(.horizontal, 16).padding(.vertical, 8)
                     }
                 }
+                if let draft { SessionComposer(app: model, reading: reading, draft: draft) }
             }
         }
         .task {
             guard draft == nil else { return }
             do {
-                let settings = try MicodSettings.load()
-                let draft = SessionDraft()
-                draft.permission = settings.permissionOverrides[session.agent] ?? settings.permissionMode
-                model.drafts[session.id] = draft
+                model.drafts[session.id] = try SessionDraft(agent: session.agent)
             } catch { model.report(error) }
         }
         .onChange(of: target?.jump, initial: true) { _, jump in
             if jump != nil { terminal?.isShowing = false }
-        }
-        .toolbar {
-            if terminal?.isShowing != true, !reading.turns.isEmpty {
-                ToolbarItem(placement: .primaryAction) {
-                    Toggle(isOn: $showThinking) {
-                        Label("思考过程", systemImage: "brain")
-                    }
-                    .toggleStyle(.button)
-                    .help(showThinking ? "隐藏思考过程" : "显示思考过程")
-                    .onChange(of: showThinking) { _, shown in
-                        if !shown { revealedThinking = nil }
-                    }
-                }
-            }
         }
     }
 
@@ -185,38 +166,29 @@ struct SessionReader: View {
                 Text("运行中").foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            if let terminal {
-                Button {
-                    terminal.isShowing = true
-                    terminal.focus()
-                } label: {
-                    Label(terminal.isRunning ? "终端运行中" : "终端已退出", systemImage: "terminal")
-                }
-                .buttonBorderShape(.capsule)
-            }
             if !model.showingChain, let chain = reading.chain {
                 Button { showPanel.toggle() } label: {
-                    HStack(spacing: 6) {
-                        AgentStack(agents: [chain.rootAgent].compactMap { $0 } + chain.nodes.map(\.agent), model: model)
-                        Text(chain.summary.title).lineLimit(1).frame(maxWidth: 160)
-                        if chain.summary.status == .running { ProgressView().controlSize(.mini) }
-                        if chain.pendingPlanID != nil || chain.summary.status == .failed {
-                            Circle().fill(chain.pendingPlanID != nil ? Color.orange : Color.red).frame(width: 7, height: 7)
+                    VStack(spacing: 3) {
+                        ForEach(0..<2) { _ in
+                            HStack(spacing: 3) {
+                                Circle().strokeBorder(lineWidth: 1.4).frame(width: 6, height: 6)
+                                Capsule().frame(width: 9, height: 1.5)
+                            }
                         }
-                    }.padding(.vertical, 2)
+                    }
+                    .frame(width: 30, height: 28)
+                    .contentShape(Rectangle())
+                    .background(.primary.opacity(showPanel ? 0.08 : 0), in: .rect(cornerRadius: 7))
+                    .overlay(alignment: .topTrailing) {
+                        if chain.pendingPlanID != nil || chain.summary.status == .failed {
+                            Circle().fill(chain.pendingPlanID != nil ? Color.orange : .red).frame(width: 6, height: 6)
+                        }
+                    }
                 }
-                .buttonBorderShape(.capsule)
-                .help(showPanel ? "收起编排" : "显示编排")
+                .buttonStyle(.plain)
+                .accessibilityLabel(showPanel ? "隐藏编排" : "显示编排")
+                .help(chain.summary.title)
             }
-            Menu {
-                TerminalActions(model: model, session: session)
-                Button("在 Finder 中显示原文件") {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: session.sourcePath)])
-                }.disabled(!FileManager.default.fileExists(atPath: session.sourcePath))
-            } label: {
-                Label("更多操作", systemImage: "ellipsis")
-            }
-            .labelStyle(.iconOnly).menuIndicator(.hidden).fixedSize()
         }
         .font(.callout)
         .controlSize(.small)
@@ -240,7 +212,8 @@ struct SessionReader: View {
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                         } else if turns.isEmpty {
-                            Text("没有可显示的消息").foregroundStyle(.secondary)
+                            Text(session.nativeID.isEmpty ? "在下方选择主 Agent，发送第一条消息。" : "没有可显示的消息")
+                                .foregroundStyle(.secondary)
                         } else {
                             ForEach(turns) { turn in
                                 turnView(turn, width: width, proxy: proxy)
@@ -302,10 +275,12 @@ struct SessionReader: View {
                 .truncationMode(.middle)
                 .frame(maxWidth: 245, alignment: .leading)
                 .help(session.cwd)
-            time("开始", value: session.startedAt, compact: compact).layoutPriority(1)
-            time("最后活动", value: session.updatedAt, compact: compact).layoutPriority(1)
-            if session.agent != "agy" {
-                Text("\(session.messageCount) 条消息").layoutPriority(1)
+            if !session.sourcePath.isEmpty {
+                time("开始", value: session.startedAt, compact: compact).layoutPriority(1)
+                time("最后活动", value: session.updatedAt, compact: compact).layoutPriority(1)
+                if session.agent != "agy" {
+                    Text("\(session.messageCount) 条消息").layoutPriority(1)
+                }
             }
         }
         .lineLimit(1)
@@ -342,9 +317,7 @@ struct SessionReader: View {
     }
 
     private func steps(for turn: TranscriptTurn, final: SessionMessage?) -> [TranscriptStep] {
-        TranscriptStep.group(turn.replies.filter {
-            $0.seq != final?.seq && ($0.kind != .thinking || showThinking || $0.seq == revealedThinking)
-        })
+        TranscriptStep.group(turn.replies.filter { $0.seq != final?.seq })
     }
 
     private func turnView(_ turn: TranscriptTurn, width: CGFloat, proxy: ScrollViewProxy) -> some View {
@@ -354,14 +327,14 @@ struct SessionReader: View {
             if let user = turn.user {
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
-                    UserMessageBubble(message: user, expanded: expansion(user.seq, in: $expandedUsers),
+                    UserMessageBubble(message: user, expandedUser: $expandedUser,
                                       highlighted: highlightedMessage == user.seq)
                         .frame(maxWidth: width * 0.8, alignment: .trailing)
                         .modifier(MessageAnchor(seq: user.seq, highlighted: $highlightedMessage, proxy: proxy))
                 }
             }
             if !steps.isEmpty {
-                process(turn, steps: steps, defaultExpanded: final == nil, proxy: proxy)
+                process(turn, steps: steps, proxy: proxy)
             }
             if let final {
                 SessionMarkdown(content: final.text, language: nil)
@@ -374,19 +347,16 @@ struct SessionReader: View {
     }
 
     private func process(
-        _ turn: TranscriptTurn, steps: [TranscriptStep], defaultExpanded: Bool, proxy: ScrollViewProxy
+        _ turn: TranscriptTurn, steps: [TranscriptStep], proxy: ScrollViewProxy
     ) -> some View {
-        let expanded = Binding(
-            get: { expandedTurns[turn.id] ?? defaultExpanded },
-            set: { expandedTurns[turn.id] = $0 }
-        )
+        let expanded = expansion(turn.id, in: $expandedTurns)
         return DisclosureGroup(isExpanded: expanded) {
             if expanded.wrappedValue {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(steps) { step in
                         switch step {
                         case let .message(message):
-                            Text(verbatim: (message.kind == .thinking ? "思考  " : "") + message.text)
+                            let content = Text(verbatim: message.text)
                                 .font(.system(size: 12))
                                 .lineSpacing(3)
                                 .foregroundStyle(.secondary)
@@ -394,6 +364,12 @@ struct SessionReader: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(highlight(message.seq), in: .rect(cornerRadius: 5))
                                 .modifier(MessageAnchor(seq: message.seq, highlighted: $highlightedMessage, proxy: proxy))
+                            if message.kind == .thinking {
+                                DisclosureGroup("思考", isExpanded: expansion(message.seq, in: $expandedEntries)) { content }
+                                    .font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                content
+                            }
                         case let .tool(entry):
                             toolEntry(entry, proxy: proxy)
                         }
@@ -446,17 +422,16 @@ struct SessionReader: View {
     private func revealTarget(using proxy: ScrollViewProxy) async {
         guard let (jump, turn) = target else {
             highlightedMessage = nil
-            revealedThinking = nil
             return
         }
         let seq = jump.seq
         highlightedMessage = seq
-        revealedThinking = turn.replies.contains { $0.seq == seq && $0.kind == .thinking } ? seq : nil
         let final = finalReply(for: turn)
         if turn.user?.seq == seq {
-            expandedUsers.insert(seq)
+            expandedUser = seq
         } else if final?.seq != seq {
-            expandedTurns[turn.id] = true
+            expandedTurns.insert(turn.id)
+            expandedEntries.insert(seq)
             for step in steps(for: turn, final: final) {
                 if case let .tool(entry) = step, entry.first.seq == seq || entry.results.contains(where: { $0.seq == seq }) {
                     expandedEntries.insert(entry.first.seq)
@@ -517,68 +492,67 @@ struct SessionReader: View {
 
 private struct UserMessageBubble: View {
     let message: SessionMessage
-    @Binding var expanded: Bool
+    @Binding var expandedUser: Int?
     let highlighted: Bool
-    @State private var comparisonHeight: CGFloat = 0
-    @State private var visibleHeight: CGFloat = 0
-
-    private var text: some View {
-        Text(verbatim: message.text)
-            .font(.system(size: 14))
-            .lineSpacing(4)
-            .fixedSize(horizontal: false, vertical: true)
-    }
 
     var body: some View {
-        let fullHeight = expanded ? visibleHeight : comparisonHeight
-        let limitedHeight = expanded ? comparisonHeight : visibleHeight
-        VStack(alignment: .trailing, spacing: 6) {
-            text
-                .lineLimit(expanded ? nil : 12)
-                .textSelection(.enabled)
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { visibleHeight = $0 }
-                .background {
-                    text
-                        .lineLimit(expanded ? 12 : nil)
-                        .hidden()
-                        .accessibilityHidden(true)
-                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { comparisonHeight = $0 }
-                }
-            if limitedHeight > 0 && fullHeight > limitedHeight + 0.5 {
-                Button(expanded ? "收起" : "展开") { expanded.toggle() }
-                    .buttonStyle(.link)
-                    .font(.caption)
-            }
-        }
-        .padding(12)
-        .background(.quaternary, in: .rect(cornerRadius: 14))
-        .overlay {
-            if highlighted {
+        Text(verbatim: message.text.trimmingCharacters(in: .newlines))
+            .font(.system(size: 14))
+            .lineSpacing(3)
+            .lineLimit(expandedUser == message.seq ? nil : 4)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .padding(.horizontal, 13).padding(.vertical, 7)
+            .background(.regularMaterial, in: .rect(cornerRadius: 14))
+            .overlay {
                 RoundedRectangle(cornerRadius: 14)
-                    .strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 2)
+                    .strokeBorder(highlighted ? Color.accentColor.opacity(0.7) : .primary.opacity(0.08))
                     .allowsHitTesting(false)
             }
+            .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
+            .contentShape(Rectangle())
+            .simultaneousGesture(TapGesture().onEnded { expandedUser = message.seq })
+            .accessibilityAction { expandedUser = message.seq }
+            .background {
+                if expandedUser == message.seq {
+                    OutsideClick { expandedUser = nil }.allowsHitTesting(false)
+                }
+            }
+            .help(messageTime(message.ts))
+    }
+}
+
+// 点击原生文本、输入框或按钮也应收起气泡，并让原控件照常收到点击。
+private struct OutsideClick: NSViewRepresentable {
+    let dismiss: () -> Void
+
+    final class Coordinator {
+        var monitor: Any?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak view] event in
+            if let view, event.window !== view.window || !view.bounds.contains(view.convert(event.locationInWindow, from: nil)) {
+                dismiss()
+            }
+            return event
         }
-        .help(messageTime(message.ts))
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
     }
 }
 
 private func messageTime(_ value: TimeInterval) -> String {
     value > 0 && value.isFinite
         ? Date(timeIntervalSince1970: value).formatted(date: .abbreviated, time: .standard) : "—"
-}
-
-struct TerminalActions: View {
-    let model: AppModel
-    let session: Session
-
-    var body: some View {
-        Group {
-            Button("在内置终端打开") { model.resume(session) }
-            Button("在系统终端打开") { model.resume(session, system: true) }
-        }
-        .disabled(model.resumeBlocked(session) != nil || model.agents[session.agent]?.terminalResume.isEmpty != false)
-    }
 }
 
 struct AgentStack: View {

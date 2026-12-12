@@ -306,6 +306,15 @@ struct TaskStore: Sendable {
                     FROM chain c LEFT JOIN title_override t ON t.type = 'chain' AND t.id = c.id;
                 """)
         }
+        migrator.registerMigration("m4-transcript-markers") { db in
+            try db.execute(sql: """
+                DELETE FROM session_file_position WHERE session_id IN (
+                    SELECT session_id FROM message WHERE role = 'user' AND
+                        (text LIKE 'This session is being continued from a previous conversation%'
+                         OR instr(text, 'pasted_content id=') > 0)
+                )
+                """)
+        }
         return migrator
     }
 }

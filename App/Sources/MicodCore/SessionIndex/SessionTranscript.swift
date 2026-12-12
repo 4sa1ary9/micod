@@ -42,7 +42,14 @@ struct SessionTranscript {
     private(set) var messages: [SessionMessage] = []
 
     mutating func append(_ role: SessionMessage.Role, _ kind: SessionMessage.Kind, _ text: String?, at ts: TimeInterval) {
-        guard let text = nonempty(text) else { return }
+        guard var text = nonempty(text) else { return }
+        if role == .user, text.contains("pasted_content") {
+            // 仅去掉独占一行的粘贴标记，保留正文里对标记的引用。
+            let content = text.replacingOccurrences(of: #"(?m)^</?pasted_content id="[0-9a-f]+">\r?(?:\n|$)"#,
+                                                    with: "", options: .regularExpression)
+            guard let content = nonempty(content) else { return }
+            text = content
+        }
         let bounded = kind == .toolResult ? String(text.prefix(4_000)) : text
         let stored = bounded.replacingOccurrences(of: SessionSearchHit.highlightStart, with: "␁")
             .replacingOccurrences(of: SessionSearchHit.highlightEnd, with: "␂")

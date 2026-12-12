@@ -239,6 +239,23 @@ private func captured(in home: TestHome, _ id: String, _ suffix: String) throws 
     try String(contentsOf: home.url.appending(path: "\(id).\(suffix)"), encoding: .utf8)
 }
 
+@Test func directTurnStartsAndBindsNativeSession() throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let environment = try fakeAgent(in: home)
+    let agent = try AgentRegistry(home: home.url).availableAgent("codex")
+    var sessionID: String?
+    _ = try Runner.Turn().run(agent: agent, cwd: home.url.path, sessionID: nil, prompt: "新会话",
+                              permission: .auto, environment: environment) { event in
+        if case let .session(id) = event { sessionID = id }
+    }
+    #expect(sessionID == "01a265fc-8155-7363-b7f0-a548dd199c0f")
+    #expect(try captured(in: home, "direct", "stdin") == "新会话")
+    #expect(try captured(in: home, "direct", "args").split(separator: "\n").map(String.init) == [
+        "exec", "--json", "--skip-git-repo-check", "-C", home.url.path, "--approve-for-me", "-"
+    ])
+}
+
 @Test func directTurnResumesWithoutDelegation() throws {
     let home = TestHome()
     defer { home.remove() }

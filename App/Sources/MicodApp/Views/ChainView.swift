@@ -7,10 +7,14 @@ struct ChainView: View {
     let chain: ChainDetail
     var compact = false
 
-    private enum Presentation: Hashable { case tree, timeline }
+    private enum Presentation: String { case tree, timeline }
 
     @Environment(\.openWindow) private var openWindow
-    @State private var presentation = Presentation.tree
+    @State private var fullPresentation = Presentation.tree
+    @AppStorage("floatingChart") private var floatingPresentation = Presentation.tree
+    @AppStorage("floatingChartCollapsed") private var collapsed = false
+
+    private var presentation: Binding<Presentation> { compact ? $floatingPresentation : $fullPresentation }
 
     private var startedAt: Date? { chain.tasks.compactMap(\.startedAt).min() }
     private var workspaceName: String {
@@ -20,14 +24,17 @@ struct ChainView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
-            switch presentation {
-            case .tree:
-                CallTree(model: model, chain: chain, compact: compact)
-            case .timeline:
-                Swimlane(model: model, chain: chain, compact: compact)
+            if !compact || !collapsed {
+                Divider()
+                switch presentation.wrappedValue {
+                case .tree:
+                    CallTree(model: model, chain: chain, compact: compact)
+                case .timeline:
+                    Swimlane(model: model, chain: chain, compact: compact)
+                }
             }
         }
+        .frame(maxHeight: compact && !collapsed ? 390 : nil)
         .navigationTitle(compact ? "micod" : "链路")
     }
 
@@ -37,18 +44,18 @@ struct ChainView: View {
                 HStack {
                     title
                     Spacer()
-                    Button("展开", systemImage: "arrow.up.left.and.arrow.down.right") {
-                        model.openChain(id: chain.summary.id, taskID: chain.nodes.first {
-                            chain.sessionID(for: $0.id) == model.sessionID
-                        }?.rounds.last?.id)
-                    }.labelStyle(.iconOnly).help("展开链路视图")
-                }
-                HStack {
                     let status = StatusGlyph.Status.chain(chain.summary.status)
                     StatusGlyph(status: status)
                     Text(status.appearance.name).font(.caption)
-                    Spacer()
+                }
+                HStack {
                     viewPicker
+                    Spacer()
+                    Button(collapsed ? "展开图表" : "折叠图表", systemImage: collapsed ? "chevron.down" : "chevron.up") {
+                        collapsed.toggle()
+                    }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    .help(collapsed ? "展开图表" : "折叠图表")
                 }
             } else {
                 fullHeader
@@ -116,7 +123,7 @@ struct ChainView: View {
     }
 
     private var viewPicker: some View {
-        Picker("链路视图", selection: $presentation) {
+        Picker("链路视图", selection: presentation) {
             Text("调用树").tag(Presentation.tree)
             Text("泳道").tag(Presentation.timeline)
         }
@@ -130,6 +137,17 @@ struct ChainView: View {
         let elapsed = Duration.seconds(max(0, end.timeIntervalSince(start)))
             .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
         return Text("耗时 \(elapsed)")
+    }
+}
+
+extension Path {
+    static func callLink(from: CGPoint, to: CGPoint) -> Path {
+        let middle = (from.x + to.x) / 2
+        return Path { path in
+            path.move(to: from)
+            path.addCurve(to: to, control1: CGPoint(x: middle, y: from.y),
+                          control2: CGPoint(x: middle, y: to.y))
+        }
     }
 }
 
@@ -193,12 +211,7 @@ private struct CallTree: View {
                     let parent = node.parentID.flatMap { layout.nodes[$0] } ?? layout.root
                     let from = CGPoint(x: parent.x + nodeWidth / 2, y: parent.y)
                     let to = CGPoint(x: point.x - nodeWidth / 2, y: point.y)
-                    let middle = (from.x + to.x) / 2
-                    let path = Path { path in
-                        path.move(to: from)
-                        path.addCurve(to: to, control1: CGPoint(x: middle, y: from.y),
-                                      control2: CGPoint(x: middle, y: to.y))
-                    }
+                    let path = Path.callLink(from: from, to: to)
                     let color = node.status == .running ? Color.accentColor : Color(nsColor: .separatorColor)
                     context.stroke(path, with: .color(color), lineWidth: 1.5)
                 }

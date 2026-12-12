@@ -51,6 +51,27 @@ private struct FixtureIndex {
     }
 }
 
+@Test func skipsCompactSummariesAndKeepsPastedText() throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let fixture = try FixtureIndex(home)
+    _ = try fixture.sync()
+    let session = try #require(try fixture.library.session(id: FixtureIndex.claudeID))
+    let file = try FileHandle(forWritingTo: URL(fileURLWithPath: session.sourcePath))
+    try file.seekToEnd()
+    let rows = #"""
+
+    {"type":"user","isCompactSummary":true,"message":{"content":"This session is being continued from a previous conversation..."}}
+    {"type":"user","message":{"content":"检查\n\n<pasted_content id=\"bde6\">\n第一行\n第二行\n</pasted_content id=\"bde6\">\n\n保留文中的 </pasted_content id=\"bde6\">"}}
+    """#
+    try file.write(contentsOf: Data((rows + "\n").utf8))
+    try file.close()
+    _ = try fixture.sync()
+    let messages = try fixture.library.messages(sessionID: session.id)
+    #expect(messages.count == session.messageCount + 1)
+    #expect(messages.last?.text == "检查\n\n第一行\n第二行\n\n保留文中的 </pasted_content id=\"bde6\">")
+}
+
 @Test func indexesClaudeMainAndSidechain() throws {
     let home = TestHome()
     defer { home.remove() }

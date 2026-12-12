@@ -7,17 +7,21 @@ final class SessionDraft {
     var text = ""
     var model: String?
     var effort: String?
-    var permission: PermissionMode = .full
+    var permission: PermissionMode
     var running: Runner.Turn?
     var turn: TranscriptTurn?
     var error: String?
     private var firstSeq = 0
 
+    init(agent: String) throws {
+        let settings = try MicodSettings.load()
+        permission = settings.permissionOverrides[agent] ?? settings.permissionMode
+    }
+
     func send(_ reading: ReadingSession, app: AppModel) {
         let session = reading.session
-        guard app.resumeBlocked(session) == nil, app.terminals[session.id]?.isRunning != true,
-              let agent = app.agents[session.agent], !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { return }
+        guard let agent = app.agents[session.agent],
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let process = Runner.Turn()
         running = process
         let prompt = text
@@ -28,15 +32,24 @@ final class SessionDraft {
                                                    kind: .text, text: prompt, ts: Date.now.timeIntervalSince1970))
         Task { [permission, model, effort] in
             do {
-                let result = try await Task.detached(priority: .userInitiated) {
-                    try process.run(agent: agent, cwd: session.cwd, sessionID: session.nativeID,
-                                    prompt: prompt, permission: permission, model: model, effort: effort) { event in
-                        DispatchQueue.main.async {
-                            if self.running === process { self.receive(event, id: session.id) }
+                let (result, boundID) = try await Task.detached(priority: .userInitiated) {
+                    let nativeID = session.nativeID.isEmpty ? nil : session.nativeID
+                    var boundID = nativeID
+                    let result = try process.run(agent: agent, cwd: session.cwd, sessionID: nativeID,
+                                                 prompt: prompt, permission: permission, model: model, effort: effort) { event in
+                        if case let .session(id) = event, boundID == nil {
+                            boundID = id
+                            DispatchQueue.main.async { app.bindSession(session, nativeID: id) }
+                        } else {
+                            DispatchQueue.main.async {
+                                if self.running === process { self.receive(event, id: session.id) }
+                            }
                         }
                     }
+                    return (result, boundID)
                 }.value
                 receive(.final(result), id: session.id)
+                if boundID == nil { error = "Agent 未返回会话 ID，下一条消息将开启新会话。" }
             } catch {
                 self.error = error.localizedDescription
                 text = prompt
@@ -88,21 +101,58 @@ struct SessionComposer: View {
     private var session: Session { reading.session }
     private var agent: AgentDefinition? { app.agents[session.agent] }
     private var reason: String? {
-        if app.terminals[session.id]?.isRunning == true { return "内置终端正在运行" }
-        return app.resumeBlocked(session) ?? lookupError
+        if let reason = app.resumeBlocked(session) { return reason }
+        if app.terminals[session.id]?.isRunning == true { return "内置终端正在运行，请先结束终端再发送消息。" }
+        if let agent {
+            if session.nativeID.isEmpty && agent.start.isEmpty { return "\(agent.name) 不支持新建会话" }
+            if !session.nativeID.isEmpty && agent.resume.isEmpty { return "\(agent.name) 不支持续接会话" }
+        }
+        return lookupError
+    }
+
+    private func submit() {
+        guard reason == nil else { return }
+        draft.send(reading, app: app)
     }
 
     var body: some View {
+        let reason = reason
         VStack(alignment: .leading, spacing: 9) {
-            MessageInput(text: $draft.text, enabled: reason == nil) {
-                if reason == nil { draft.send(reading, app: app) }
-            }
-            .overlay(alignment: .topLeading) {
-                if draft.text.isEmpty {
-                    Text(reason ?? "发送消息…").foregroundStyle(.secondary).allowsHitTesting(false)
+            if let reason {
+                Label(reason, systemImage: draft.running == nil ? "info.circle" : "clock")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                    .textSelection(.enabled)
+                if !draft.text.isEmpty {
+                    Text(verbatim: draft.text).lineLimit(3).foregroundStyle(.secondary).textSelection(.enabled)
                 }
+            } else {
+                MessageInput(text: $draft.text, submit: submit)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .topLeading) {
+                        if draft.text.isEmpty {
+                            Text("发送消息…").font(.system(size: 14)).foregroundStyle(.secondary).allowsHitTesting(false)
+                        }
+                    }
             }
             HStack(spacing: 6) {
+                if session.nativeID.isEmpty {
+                    Menu {
+                        ForEach(app.registeredAgents, id: \.id) { item in
+                            Button(item.name) { app.newSession(cwd: session.cwd, agent: item.id) }
+                                .disabled(!item.available)
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            AgentBadge(agent: session.agent, model: app, size: 15)
+                            Text(app.agentName(session.agent))
+                        }
+                    }
+                    .menuStyle(.borderlessButton).fixedSize().disabled(draft.running != nil)
+                    .help("选择主 Agent").accessibilityLabel("主 Agent，" + app.agentName(session.agent))
+                }
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
                         picker("模型", placeholder: "默认模型", values: agent?.models ?? [], selection: $draft.model)
@@ -126,20 +176,19 @@ struct SessionComposer: View {
                 if draft.running != nil {
                     Button("停止", systemImage: "stop.fill") { draft.running?.stop() }
                 } else {
-                    Button("发送", systemImage: "arrow.up") { draft.send(reading, app: app) }
+                    Button("发送", systemImage: "arrow.up", action: submit)
                         .disabled(reason != nil || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .buttonStyle(.borderedProminent).buttonBorderShape(.circle).labelStyle(.iconOnly)
-            if !draft.text.isEmpty, let reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
         }
         .padding(12)
         .background(.regularMaterial, in: .rect(cornerRadius: 15))
-        .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(.quaternary) }
+        .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(.quaternary).allowsHitTesting(false) }
         .frame(maxWidth: 760)
         .padding(.horizontal, 16).padding(.bottom, 14)
         .task(id: agent?.executable) {
-            guard let agent else { return }
+            guard let agent, agent.available else { return }
             do {
                 _ = try await Task.detached { try agent.executableURL() }.value
                 lookupError = nil
@@ -161,40 +210,66 @@ struct SessionComposer: View {
 
 private struct MessageInput: NSViewRepresentable {
     @Binding var text: String
-    let enabled: Bool
     let submit: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
-        let editor = scroll.documentView as! NSTextView
+    func makeNSView(context: Context) -> EditorScrollView {
+        let scroll = EditorScrollView()
         scroll.drawsBackground = false
-        scroll.hasVerticalScroller = false
+        let editor = scroll.editor
         editor.drawsBackground = false
         editor.isRichText = false
         editor.allowsUndo = true
+        editor.isVerticallyResizable = true
+        editor.isHorizontallyResizable = false
+        editor.minSize = NSSize(width: 0, height: 36)
+        editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         editor.font = .systemFont(ofSize: 14)
         editor.textContainer?.lineFragmentPadding = 0
+        editor.textContainer?.widthTracksTextView = true
+        editor.textContainer?.heightTracksTextView = false
         editor.setAccessibilityLabel("发送消息")
         editor.delegate = context.coordinator
+        scroll.documentView = editor
         return scroll
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    func updateNSView(_ scroll: EditorScrollView, context: Context) {
         context.coordinator.input = self
-        let editor = scroll.documentView as! NSTextView
-        editor.isEditable = enabled
-        if !editor.hasMarkedText(), editor.string != text { editor.string = text }
+        let editor = scroll.editor
+        if !editor.hasMarkedText(), editor.string != text {
+            editor.string = text
+            scroll.needsLayout = true
+        }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
-        guard let width = proposal.width, let editor = nsView.documentView as? NSTextView,
-              let layout = editor.layoutManager, let container = editor.textContainer else { return nil }
-        editor.setFrameSize(NSSize(width: width, height: editor.frame.height))
-        layout.ensureLayout(for: container)
-        let height = max(layout.usedRect(for: container).maxY, layout.extraLineFragmentRect.maxY)
-        return CGSize(width: width, height: min(144, max(36, ceil(height))))
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: EditorScrollView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite else { return nil }
+        return CGSize(width: width, height: nsView.intrinsicContentSize.height)
+    }
+
+    final class EditorScrollView: NSScrollView {
+        let editor = NSTextView()
+        private var visibleHeight: CGFloat = 36
+
+        override var intrinsicContentSize: NSSize {
+            NSSize(width: NSView.noIntrinsicMetric, height: visibleHeight)
+        }
+
+        override func layout() {
+            super.layout()
+            // SwiftUI 会用多种宽度试算布局，只有实际视口宽度才决定编辑区和文本容器的宽度。
+            let width = contentSize.width
+            guard width > 0 else { return }
+            let height = editor.measuredTextHeight(for: width, minimum: 36)
+            let size = NSSize(width: width, height: height)
+            if editor.frame.size != size { editor.setFrameSize(size) }
+            if visibleHeight != min(144, height) {
+                visibleHeight = min(144, height)
+                invalidateIntrinsicContentSize()
+            }
+        }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -202,7 +277,9 @@ private struct MessageInput: NSViewRepresentable {
         init(_ input: MessageInput) { self.input = input }
 
         func textDidChange(_ notification: Notification) {
-            if let editor = notification.object as? NSTextView { input.text = editor.string }
+            guard let editor = notification.object as? NSTextView else { return }
+            input.text = editor.string
+            editor.enclosingScrollView?.needsLayout = true
         }
 
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {

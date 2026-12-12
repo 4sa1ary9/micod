@@ -30,6 +30,13 @@ public struct Session: Sendable, Identifiable, Equatable {
 }
 
 extension Session {
+    /// 首轮索引完成前只在内存中显示，收到 Agent 返回的原生 ID 后即可续接。
+    public static func pending(agent: String, cwd: String, nativeID: String = "") -> Session {
+        let now = Date.now.timeIntervalSince1970
+        return Session(agent: agent, nativeID: nativeID, cwd: cwd, title: "新会话",
+                       startedAt: now, updatedAt: now, parentSessionID: nil, sourcePath: "")
+    }
+
     init(_ row: Row) {
         self.init(agent: row["agent"], nativeID: row["native_id"], workspaceID: row["workspace_id"],
                   cwd: row["cwd"], title: row["title"], startedAt: row["started_at"], updatedAt: row["updated_at"],

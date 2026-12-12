@@ -9,7 +9,7 @@ struct MainWindow: View {
     var body: some View {
         NavigationSplitView {
             SessionSidebar(model: model)
-                .navigationSplitViewColumnWidth(min: 260, ideal: 320, max: 440)
+                .navigationSplitViewColumnWidth(min: 260, ideal: 284, max: 440)
         } detail: {
             Group {
                 if model.showingChain {

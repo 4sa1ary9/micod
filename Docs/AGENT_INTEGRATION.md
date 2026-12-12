@@ -37,7 +37,7 @@
 
 ## 2. 无头运行
 
-阅读页发送消息复用 `resume` 模板和输出解析器，在原工作目录从 stdin 传入原文，不加前置说明，不创建任务或链路。
+阅读页首条消息使用 `start` 模板并绑定输出中的会话 ID，后续使用 `resume`。两者都在会话工作目录从 stdin 传入原文，复用输出解析器，不加前置说明，发送本身不创建任务或链路。
 
 | Agent | 新开会话 | 续接 | 完全放行 | Auto 模式 | 会话 ID 来源 |
 |---|---|---|---|---|---|
@@ -109,8 +109,9 @@ micod 启动的 Agent 进程默认临时挂上 `micod mcp`，不写各 Agent 的
 - Claude Code 和 Codex 的桌面应用与命令行共用上述存储，不需要单独处理。
 - Claude 被续接或分叉出的会话会复制子代理记录，agentId 会重复，所以子代理的原生 ID 带上父会话 ID。
 - 统一消息模型：`role`（user / assistant / tool）、`kind`（text / tool_call / tool_result / thinking）、`text`、`ts`。工具调用只保留名称和简短参数摘要（优先取 command、cmd、file_path、path、pattern、query、description，截断 200 字），工具结果截断到 4000 个字符，以免索引膨胀。
+- 用户消息去除独占一行的 `pasted_content` 包装标签，保留粘贴正文。
 - 各家消息的取舍：
-  - **Claude**：只看 `type` 为 user / assistant 的行；跳过 `isMeta`、主会话文件中的 `isSidechain` 行，以及以 `<command-name>`、`<command-message>`、`<local-command-` 开头的用户行；以 `<task-notification>`、`<system-reminder>` 开头的用户行是 Claude Code 注入的通知，记为工具结果，不作为用户消息；空的 thinking（真实数据中常见，只有签名）不入库。体积很大的 `attachment`、`api-request` 行先按顶层 `type` 字段预判，不做 JSON 解码。
+  - **Claude**：只看 `type` 为 user / assistant 的行；跳过 `isMeta`、`isCompactSummary`、主会话文件中的 `isSidechain` 行，以及以 `<command-name>`、`<command-message>`、`<local-command-` 开头的用户行；以 `<task-notification>`、`<system-reminder>` 开头的用户行是 Claude Code 注入的通知，记为工具结果，不作为用户消息；空的 thinking（真实数据中常见，只有签名）不入库。体积很大的 `attachment`、`api-request` 行先按顶层 `type` 字段预判，不做 JSON 解码。
   - **Codex**：只看 `response_item` 行。用户消息按 `internal_chat_message_metadata_passthrough.content_item_kinds` 只保留 `user.text` 段；没有该字段的旧数据，跳过 AGENTS.md、环境上下文、权限说明等段。`reasoning` 只取 `summary` 文本（只有加密内容时跳过）。`function_call` / `custom_tool_call` 为工具调用，对应的 `*_output` 为工具结果。子代理之间的 `agent_message` 是加密的，跳过。
   - **OpenCode**：`session_message` 中 type 为 user 的取 `data.text`；assistant 的正文在 `session_part`：`text`、`reasoning`、`tool`（`state.input` 为调用，`state.content` 或 `state.output` 为结果）。`synthetic`、`system`、`idle` 类型跳过。
   - **Antigravity**：只取元数据。桌面应用未运行时，库是 WAL 格式但没有 `-shm` / `-wal` 文件，`mode=ro` 打开会报 SQLITE_CANTOPEN，此时改用 `immutable=1` 打开。对话正文在两个目录各自的 `conversations/<id>.db` 中，以 protobuf 存储，第一版不解析；需要时可以参考 Codeg 的 `codeg-history/src/parsers/antigravity`（Apache-2.0）。
@@ -146,7 +147,7 @@ micod 启动的 Agent 进程默认临时挂上 `micod mcp`，不写各 Agent 的
 
 ## 7. 在终端继续
 
-支持内置终端和系统终端。在会话菜单中选择。两种方式都从会话的 `cwd` 启动，按登记表的 `terminal_resume` 续聊。
+支持内置终端和系统终端。从侧边栏会话右键菜单中选择。两种方式都从会话的 `cwd` 启动，按登记表的 `terminal_resume` 续聊。
 
 内置终端在阅读区使用 SwiftTerm。它通过 `$SHELL` 启动交互式登录 Shell，未设置时使用 `/bin/zsh`。Agent 退出后终端结束。工作目录使用会话的 `cwd`，继承应用环境并设置 `TERM=xterm-256color`、`COLORTERM=truecolor`，缺少 `LANG` 时使用 `en_US.UTF-8`。每个会话复用同一个内置终端。
 

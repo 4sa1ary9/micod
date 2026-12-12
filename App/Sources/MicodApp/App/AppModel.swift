@@ -33,6 +33,7 @@ final class AppModel {
     private(set) var installedAgents: Set<String> = []
     private(set) var hits: [SessionSearchHit] = []
     private(set) var reading: ReadingSession?
+    private(set) var pinnedSessionIDs = UserDefaults.standard.stringArray(forKey: "pinnedSessions") ?? []
     var drafts: [String: SessionDraft] = [:]
     private(set) var terminals: [String: SessionTerminal] = [:]
     private(set) var sessionID = UserDefaults.standard.string(forKey: "selectedSession")
@@ -136,11 +137,12 @@ final class AppModel {
         if delegated(session) { return "委派任务正在使用此会话" }
         if drafts[session.id]?.running != nil { return "本轮正在运行" }
         if session.agent == "claude", session.parentSessionID != nil { return "Claude 子代理不支持单独续接" }
-        guard let agent = agents[session.agent], agent.enabled else { return "Agent 未启用" }
+        guard let agent = agents[session.agent], agent.enabled else { return "\(agentName(session.agent)) 未启用" }
         if !agent.available { return agent.unavailableReason }
+        if session.cwd.isEmpty { return "会话没有记录工作目录" }
         var directory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: session.cwd, isDirectory: &directory), directory.boolValue else {
-            return "工作目录已不存在"
+            return "工作目录已不存在或无法访问：\(session.cwd)"
         }
         return nil
     }
@@ -216,6 +218,15 @@ final class AppModel {
         }
     }
 
+    func togglePin(_ id: String) {
+        if let index = pinnedSessionIDs.firstIndex(of: id) {
+            pinnedSessionIDs.remove(at: index)
+        } else {
+            pinnedSessionIDs.insert(id, at: 0)
+        }
+        UserDefaults.standard.set(pinnedSessionIDs, forKey: "pinnedSessions")
+    }
+
     func setQuery(_ text: String) {
         guard text != query else { return }
         query = text
@@ -230,7 +241,36 @@ final class AppModel {
         openSession(hit.sessionID, jump: Jump(sessionID: hit.sessionID, seq: hit.seq))
     }
 
+    func newSession(cwd: String, agent: String) {
+        let pending = Session.pending(agent: agent, cwd: cwd)
+        guard drafts[pending.id]?.running == nil else {
+            errorMessage = "正在建立会话，请等主 Agent 返回会话 ID。"
+            return
+        }
+        do {
+            let draft = try drafts[pending.id] ?? SessionDraft(agent: agent)
+            if let previous = reading?.session, previous.nativeID.isEmpty, previous.id != pending.id {
+                guard drafts[previous.id]?.running == nil else { return }
+                draft.text = drafts.removeValue(forKey: previous.id)?.text ?? ""
+            }
+            drafts[pending.id] = draft
+            setQuery("")
+            openSession(nil)
+            reading = ReadingSession(session: pending, parent: nil, children: [], chain: nil, turns: [])
+        } catch { report(error) }
+    }
+
+    func bindSession(_ session: Session, nativeID: String) {
+        guard let draft = drafts.removeValue(forKey: session.id) else { return }
+        let bound = Session.pending(agent: session.agent, cwd: session.cwd, nativeID: nativeID)
+        drafts[bound.id] = draft
+        guard !showingChain, reading?.session.id == session.id else { return }
+        openSession(bound.id)
+        reading = ReadingSession(session: bound, parent: nil, children: [], chain: nil, turns: [])
+    }
+
     func openSession(_ id: String?, jump: Jump? = nil) {
+        if let id { terminals[id]?.isShowing = false }
         if showingChain {
             chainID = nil
             UserDefaults.standard.removeObject(forKey: "selectedChain")
@@ -240,7 +280,7 @@ final class AppModel {
             selectNode(nil)
             requestedRoundID = nil
         }
-        if id != sessionID {
+        if id != sessionID || id == nil {
             sessionID = id
             UserDefaults.standard.set(id, forKey: "selectedSession")
             reading = nil
@@ -392,7 +432,6 @@ final class AppModel {
 
     func openOrchestration(_ group: SessionGroup) {
         UserDefaults.standard.set(true, forKey: "showOrchestration")
-        terminals[group.root.id]?.isShowing = false
         openSession(group.root.id)
     }
 
@@ -634,8 +673,10 @@ final class AppModel {
                     try ReadingSession.load(id: id, library: library)
                 }.value
                 guard !Task.isCancelled else { return }
-                self.reading = reading
                 isLoadingSession = false
+                // 无头进程可先返回 ID，再写入原生记录。
+                if reading == nil, self.reading?.session.sourcePath.isEmpty == true { return }
+                self.reading = reading
                 if reading == nil, !isSyncing {
                     sessionID = nil
                     UserDefaults.standard.removeObject(forKey: "selectedSession")
