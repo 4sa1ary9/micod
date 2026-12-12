@@ -3,7 +3,8 @@ import ServiceManagement
 import SwiftUI
 
 struct GeneralSettings: View {
-    let notifications: AppNotifications
+    @Bindable var model: AppModel
+    private var notifications: AppNotifications { model.notifications }
     @AppStorage("showRunningTaskCount") private var showRunningTaskCount = true
     @AppStorage(AppNotifications.preferenceKey) private var sendNotifications = true
     @State private var status = SMAppService.mainApp.status
@@ -34,6 +35,37 @@ struct GeneralSettings: View {
                             NSWorkspace.shared.open(url)
                         }
                     }
+                }
+            }
+            Section("会话与编排标题") {
+                Toggle("自动起名", isOn: $model.automaticNaming)
+                Picker("起名 Agent", selection: $model.namingAgent) {
+                    ForEach(model.registeredAgents, id: \.id) { agent in
+                        Text(agent.name).tag(agent.id).disabled(!agent.available)
+                    }
+                }
+                HStack {
+                    TextField("模型", text: $model.namingModel, prompt: Text("默认"))
+                    if let models = model.agents[model.namingAgent]?.models, !models.isEmpty {
+                        Menu("选择模型") {
+                            Button("默认") { model.namingModel = "" }
+                            ForEach(models, id: \.self) { name in
+                                Button(name) { model.namingModel = name }
+                            }
+                        }.fixedSize()
+                    }
+                }
+                Text("同步后将最近 30 天待起名的目录名、消息片段及编排信息交给所选 Agent，每次最多 20 项。")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Button("立即起名") { model.nameTitles() }
+                        .disabled(model.namingProcess != nil || model.isSyncing)
+                    if model.namingProcess != nil { ProgressView().controlSize(.small) }
+                    if model.namingPaused { Text("自动起名已暂停").foregroundStyle(.orange) }
+                }
+                if let result = model.namingResult {
+                    Text(result).font(.caption).textSelection(.enabled)
+                        .foregroundStyle(model.namingPaused ? Color.red : .secondary)
                 }
             }
         }

@@ -196,6 +196,13 @@ private func fakeAgent(in home: TestHome, missing: Bool = false) throws -> [Stri
         printf '%s\n' "${MICOD_CHAIN_ID:-}" "${MICOD_TASK_ID:-}" "${MICOD_DEPTH:-}" "${MICOD_AGENT:-}" > "$capture.context"
         /bin/cat > "$capture.stdin"
         case "${MICOD_TEST_SCENARIO:-}" in
+          suggestion)
+            /bin/cat "$MICOD_TEST_FIXTURES/opencode-suggestion.jsonl"
+            exit ;;
+          naming)
+            pwd > "$capture.cwd"
+            /bin/cat "$MICOD_TEST_FIXTURES/opencode-naming.jsonl"
+            exit ;;
           error)
             /bin/cat "$MICOD_TEST_FIXTURES/codex-error.jsonl"
             exit 2 ;;
@@ -262,4 +269,67 @@ private func captured(in home: TestHome, _ id: String, _ suffix: String) throws 
     #expect { try agent.deleteSession(session, environment: environment) } throws: {
         $0.localizedDescription.contains("END") && $0.localizedDescription.contains("退出码 2")
     }
+}
+
+@Test func batchNamingUsesStartAndProtectsManualTitles() throws {
+    let home = TestHome()
+    defer { home.remove() }
+    var environment = try fakeAgent(in: home)
+    environment["MICOD_TEST_SCENARIO"] = "naming"
+    let agent = try AgentRegistry(home: home.url).availableAgent("opencode")
+    let library = try SessionLibrary(environment: environment)
+    let store = library.store
+    let message = String(repeating: "文", count: 700)
+    try store.pool.write { db in
+        try db.execute(sql: """
+            INSERT INTO session(id, agent, native_id, cwd, title, started_at, updated_at, origin, source_path, message_count, title_source)
+            VALUES ('codex:one','codex','one','/private/proj','首条',1,unixepoch(),'indexed','',2,'fallback'),
+                   ('codex:two','codex','two','/private/proj','已有标题',1,unixepoch(),'indexed','',0,'native'),
+                   ('codex:old','codex','old','/private/proj','旧会话',1,1,'indexed','',0,'fallback'),
+                   ('codex:child','codex','child','/private/proj','节点',1,unixepoch(),'launched','',0,'fallback');
+            INSERT INTO message(session_id, seq, role, kind, text, ts)
+            VALUES ('codex:one',0,'user','text',?,1),('codex:one',1,'assistant','text','回复正文',2);
+            INSERT INTO chain(id,title,root_agent,root_session_id,cwd) VALUES ('c','链路','codex','one','/private/proj');
+            INSERT INTO plan(id, chain_id, version, title, mode, status, goal, nodes_json)
+            VALUES ('p','c',1,'完整方案','auto','confirmed','目标','[]');
+            INSERT INTO task(id,chain_id,agent,permission,cwd,prompt,status,depth)
+            VALUES ('t','c','claude','auto','/private/proj','检查测试','queued',1);
+            """, arguments: [message])
+    }
+    let result = try library.generateTitles(using: agent, model: "test", environment: environment)
+    #expect(result.count == 2)
+    let input = try captured(in: home, "direct", "stdin")
+    let json = try #require(input.split(separator: "\n").last)
+    let items = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
+    #expect(items.count == 2)
+    let chain = try #require(items.first { $0["id"] as? String == "c" })
+    #expect(chain["firstMessage"] as? String == String(message.prefix(500)))
+    #expect(chain["finalReply"] as? String == "回复正文")
+    #expect(chain["directory"] as? String == "proj")
+    #expect(chain["agent"] as? String == "codex")
+    #expect(chain["plan"] as? String == "完整方案")
+    #expect(chain["nodes"] as? [String] == ["claude · 检查测试"])
+    #expect(try captured(in: home, "direct", "args").split(separator: "\n") == [
+        "run", "--standalone", "--format", "json", "--auto", "-m", "test"
+    ])
+    let cwd = try captured(in: home, "direct", "cwd").trimmingCharacters(in: .whitespacesAndNewlines)
+    #expect(URL(fileURLWithPath: cwd).resolvingSymlinksInPath().path == store.namingDirectory.resolvingSymlinksInPath().path)
+    #expect(try library.session(id: "codex:one")?.title == "梳理目录文件清单")
+    #expect(try library.search("回复正文").first?.title == "梳理目录文件清单")
+    #expect(try library.chainDetail(id: "c")?.summary.title == "审核目录统计结果")
+    #expect(try library.activeChains().first?.title == "审核目录统计结果")
+    #expect(try library.sessionChains(sessionIDs: ["codex:one"])["codex:one"]?.title == "审核目录统计结果")
+    #expect(try library.sessionGroups()[nil]?.first(where: { $0.chainID == "c" })?.title == "审核目录统计结果")
+    #expect(try library.generateTitles(using: agent, model: nil, environment: environment).count == 0)
+    try library.rename(.session("codex:one"), title: "手动标题")
+    environment["MICOD_TEST_SCENARIO"] = "suggestion"
+    let suggestion = try library.generateTitles(using: agent, model: nil, target: .session("codex:one"), environment: environment)
+    #expect(suggestion.count == 0)
+    #expect(suggestion.suggestion == "建议标题")
+    #expect(try library.session(id: "codex:one")?.title == "手动标题")
+    environment["MICOD_TEST_SCENARIO"] = "naming"
+    #expect(throws: MicodError.self) {
+        try library.generateTitles(using: agent, model: nil, target: .chain("c"), environment: environment)
+    }
+    #expect(try library.chainDetail(id: "c")?.summary.title == "审核目录统计结果")
 }

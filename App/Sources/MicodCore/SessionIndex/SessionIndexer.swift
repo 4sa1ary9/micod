@@ -149,16 +149,22 @@ struct AgentSessionSync {
         let old = existing[nativeID]
         let update: SessionUpdate
         do {
-            update = try load(full ? nil : old)
+            update = try load(full || old?.session.titleSource == "unknown" ? nil : old)
         } catch {
             failures += 1
             return
         }
         var session = update.session
+        if !session.cwd.isEmpty, WorkspaceMatcher.contains(WorkspaceMatcher.standardPath(session.cwd),
+                                                           in: store.namingDirectory.standardizedFileURL.path) {
+            seen.remove(nativeID)
+            return
+        }
         session.workspaceID = !full && old?.session.cwd == session.cwd
             ? old?.session.workspaceID : matcher.workspaceID(for: session.cwd)
-        if let title = launched[nativeID] {
+        if let title = launched[session.id] {
             session.origin = .launched
+            session.titleSource = "node"
             // 子会话的第一条消息以前置说明开头，标题改用链路里的节点标题，与调用树一致。
             session.title = title
         } else {
@@ -169,15 +175,15 @@ struct AgentSessionSync {
         try store.pool.write { db in
             try db.execute(sql: """
                 INSERT INTO session (id, agent, native_id, workspace_id, cwd, title, started_at, updated_at,
-                                     origin, parent_session_id, source_path, message_count)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                     origin, parent_session_id, source_path, message_count, title_source)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET workspace_id = excluded.workspace_id, cwd = excluded.cwd,
                     title = excluded.title, started_at = excluded.started_at, updated_at = excluded.updated_at,
                     origin = excluded.origin, parent_session_id = excluded.parent_session_id,
-                    source_path = excluded.source_path, message_count = excluded.message_count
+                    source_path = excluded.source_path, message_count = excluded.message_count, title_source = excluded.title_source
                 """, arguments: [session.id, agent, nativeID, session.workspaceID, session.cwd, session.title,
                                   session.startedAt, session.updatedAt, session.origin, session.parentSessionID,
-                                  session.sourcePath, session.messageCount])
+                                  session.sourcePath, session.messageCount, session.titleSource])
             if let messages = update.messages {
                 try db.execute(sql: "DELETE FROM message WHERE session_id = ?", arguments: [session.id])
                 let insert = try db.makeStatement(sql: """

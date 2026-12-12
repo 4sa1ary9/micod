@@ -136,7 +136,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard let model else { return .terminateNow }
         let terminals = model.terminals.values.filter(\.isRunning)
         let sends = model.drafts.values.compactMap(\.running)
-        guard !terminals.isEmpty || !sends.isEmpty else { return .terminateNow }
+        guard !terminals.isEmpty || !sends.isEmpty else {
+            model.namingProcess?.stop()
+            return .terminateNow
+        }
         let alert = NSAlert()
         alert.messageText = "退出 micod？"
         alert.informativeText = "还有 \(terminals.count) 个内置终端和 \(sends.count) 轮消息在运行，退出会结束它们。"
@@ -148,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         do {
             for terminal in terminals { try terminal.terminate() }
             for send in sends { send.stop() }
+            model.namingProcess?.stop()
             return .terminateNow
         } catch {
             NSAlert(error: error).runModal()

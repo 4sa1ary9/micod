@@ -282,6 +282,30 @@ struct TaskStore: Sendable {
                     SELECT * FROM session WHERE id NOT IN (SELECT session_id FROM hidden_session);
                 """)
         }
+        migrator.registerMigration("m4-titles") { db in
+            try db.execute(sql: """
+                ALTER TABLE session ADD COLUMN title_source TEXT NOT NULL DEFAULT 'unknown';
+                CREATE TABLE title_override (
+                    type TEXT NOT NULL CHECK(type IN ('session', 'chain')),
+                    id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    source TEXT NOT NULL CHECK(source IN ('manual', 'generated')),
+                    PRIMARY KEY(type, id)
+                );
+                DROP VIEW visible_session;
+                CREATE VIEW display_session AS
+                    SELECT s.id, s.agent, s.native_id, s.workspace_id, s.cwd, coalesce(t.title, s.title) AS title,
+                           s.started_at, s.updated_at, s.origin, s.parent_session_id, s.source_path,
+                           s.message_count, s.title_source
+                    FROM session s LEFT JOIN title_override t ON t.type = 'session' AND t.id = s.id;
+                CREATE VIEW visible_session AS
+                    SELECT * FROM display_session WHERE id NOT IN (SELECT session_id FROM hidden_session);
+                CREATE VIEW display_chain AS
+                    SELECT c.rowid AS rowid, c.id, c.workspace_id, coalesce(t.title, c.title) AS title,
+                           c.root_session_id, c.root_agent, c.cwd, c.created_at, c.updated_at
+                    FROM chain c LEFT JOIN title_override t ON t.type = 'chain' AND t.id = c.id;
+                """)
+        }
         return migrator
     }
 }

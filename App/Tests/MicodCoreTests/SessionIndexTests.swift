@@ -296,3 +296,26 @@ private struct FixtureIndex {
     try library.setHidden(false, id: id)
     #expect(try library.search("列出当前").contains { $0.sessionID == id })
 }
+
+@Test func indexesTitleSourcesAndSkipsNamingDirectory() throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let fixture = try FixtureIndex(home)
+    let library = fixture.library
+    _ = try fixture.sync()
+    #expect(try library.session(id: FixtureIndex.claudeID)?.titleSource == "native")
+    #expect(try library.session(id: FixtureIndex.codexID)?.titleSource == "fallback")
+    #expect(try library.childSessions(of: FixtureIndex.codexID).first?.titleSource == "native")
+    #expect(try library.session(id: FixtureIndex.openCodeID)?.titleSource == "native")
+    let directory = library.store.namingDirectory.path
+    try DatabaseQueue(path: fixture.indexer.sources.openCode.path).write { db in
+        try db.execute(sql: "UPDATE session_v2 SET directory = ?", arguments: [directory])
+    }
+    try DatabaseQueue(path: fixture.indexer.sources.codexState.path).write { db in
+        try db.execute(sql: "UPDATE threads SET cwd = ?", arguments: [directory + "/nested"])
+    }
+    _ = try fixture.sync()
+    #expect(try library.session(id: FixtureIndex.openCodeID) == nil)
+    #expect(try library.session(id: FixtureIndex.codexID) == nil)
+    #expect(try library.session(id: FixtureIndex.claudeID) != nil)
+}

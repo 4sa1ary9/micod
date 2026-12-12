@@ -141,7 +141,7 @@ extension SessionLibrary {
                 WHEN p.chain_id IS NOT NULL THEN 'pending'
                 ELSE coalesce(finished.status, 'idle')
             END AS chain_status
-        FROM chain c LEFT JOIN activity a ON a.chain_id = c.id
+        FROM display_chain c LEFT JOIN activity a ON a.chain_id = c.id
         LEFT JOIN pending p ON p.chain_id = c.id
         LEFT JOIN task finished ON finished.rowid = (
             SELECT rowid FROM task WHERE chain_id = c.id AND status IN ('done', 'failed', 'canceled')
@@ -166,7 +166,10 @@ extension SessionLibrary {
         for chainID in try String.fetchAll(db, sql: "SELECT DISTINCT chain_id FROM task WHERE child_session_id IS NOT NULL") {
             let nodes = groupNodes(tasks: try chainTasks(db, id: chainID), plan: try confirmedPlan(db, id: chainID))
             for node in nodes {
-                for case let id? in node.rounds.map(\.childSessionId) where titles[id] == nil { titles[id] = node.title }
+                for case let nativeID? in node.rounds.map(\.childSessionId) {
+                    let id = "\(node.agent):\(nativeID)"
+                    if titles[id] == nil { titles[id] = node.title }
+                }
             }
         }
         return titles

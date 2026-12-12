@@ -24,7 +24,7 @@ extension SessionLibrary {
                 SELECT c.id AS chain_id, c.workspace_id, c.title AS chain_title,
                        t.id, t.parent_task_id, t.child_session_id, t.agent, t.status, t.prompt,
                        NULLIF(json_extract(node.value, '$.title'), '') AS node_title
-                FROM chain AS c JOIN task AS t ON t.chain_id = c.id
+                FROM display_chain AS c JOIN task AS t ON t.chain_id = c.id
                 LEFT JOIN plan AS p ON p.id = (
                     SELECT id FROM plan WHERE chain_id = c.id AND status = 'confirmed'
                     ORDER BY version DESC LIMIT 1
@@ -72,7 +72,7 @@ extension SessionLibrary {
                        count(*) FILTER (WHERE t.status = 'done') AS completed_count,
                        count(*) FILTER (WHERE t.status = 'canceled') AS canceled_count,
                        json_group_array(t.id) FILTER (WHERE t.status = 'failed') AS failed_ids
-                FROM chain c JOIN task t ON t.chain_id = c.id
+                FROM display_chain c JOIN task t ON t.chain_id = c.id
                 GROUP BY c.id
                 """)
             return try rows.map { row in

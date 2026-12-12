@@ -6,7 +6,7 @@
 
 ## 1. 登记表 `agents.json`
 
-每个 Agent 一条记录。Runner、`list_agents` 和设置界面都只读这张表。接入新 Agent 只需追加一条，不改代码。默认版本以常量写在 MicodCore 里，`agents.json` 不存在时写出到 `~/Library/Application Support/micod/agents.json`，之后只读这个文件。
+每个 Agent 一条记录。Runner、`list_agents` 和设置界面都只读这张表。接入新 Agent 只需追加一条，不改代码。默认版本以常量写在 MicodCore 里，`agents.json` 不存在时写出到 `~/Library/Application Support/micod/agents.json`，旧登记表缺少的模型、思考强度与删除参数在读取时从内置模板补齐。
 
 ```json
 {
@@ -124,6 +124,12 @@
 - 实测：开发机首轮全量索引约 10 秒（Claude 147、Codex 210、OpenCode 15、Antigravity 109 个会话，共 3 万条消息），无变化的增量轮次低于 0.1 秒。
 - 应用启动时补扫一次。`micod index [--full]` 命令可以手动增量或全量索引。
 - 全文搜索使用 FTS5 的 `trigram` 分词（unicode61 不切中文）。查询不足 3 个字符时，trigram 无法匹配，改为对正文做 `instr` 扫描。
+
+### 标题来源与自动起名
+
+- Claude 的自定义标题、摘要和子代理描述，Codex 的 `name`，OpenCode、Antigravity 的 `title` 记为原生标题。其他回退标题和未命名的编排可自动起名，micod 委派会话沿用节点标题。
+- 索引同步后选择最近 30 天内活动的待命名项，每批最多 20 项。用所选 Agent 的 `start` 模板、Auto 权限，在 micod 数据目录的 `naming/` 下执行。此目录和子目录下的会话均不入索引。
+- 输入 ID、Agent、工作目录名、首条用户消息前 500 字和末条回复前 300 字，编排另附方案标题、节点 Agent 和标题。输出为 ID 到中文标题的 JSON 对象，全部匹配才写入。生成标题不得覆盖手动标题。
 
 ## 6. 工作区归类
 

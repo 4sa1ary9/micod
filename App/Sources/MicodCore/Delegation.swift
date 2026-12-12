@@ -267,7 +267,7 @@ extension Delegation {
             try Row.fetchAll(db, sql: """
                 SELECT p.id, p.chain_id, p.title, c.title AS chain_title,
                        json_array_length(p.nodes_json) AS node_count, p.created_at
-                FROM plan p JOIN chain c ON c.id = p.chain_id
+                FROM plan p JOIN display_chain c ON c.id = p.chain_id
                 WHERE p.status = 'pending' ORDER BY p.rowid DESC
                 """).map {
                     PendingPlan(id: $0["id"], chainID: $0["chain_id"], title: $0["title"],

@@ -26,6 +26,7 @@ public struct Session: Sendable, Identifiable, Equatable {
     public let parentSessionID: String?
     public let sourcePath: String
     public internal(set) var messageCount = 0
+    var titleSource = "unknown"
 }
 
 extension Session {
@@ -33,7 +34,7 @@ extension Session {
         self.init(agent: row["agent"], nativeID: row["native_id"], workspaceID: row["workspace_id"],
                   cwd: row["cwd"], title: row["title"], startedAt: row["started_at"], updatedAt: row["updated_at"],
                   origin: row["origin"], parentSessionID: row["parent_session_id"],
-                  sourcePath: row["source_path"], messageCount: row["message_count"])
+                  sourcePath: row["source_path"], messageCount: row["message_count"], titleSource: row["title_source"])
     }
 }
 

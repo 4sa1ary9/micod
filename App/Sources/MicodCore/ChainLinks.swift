@@ -17,11 +17,11 @@ extension SessionLibrary {
                     SELECT DISTINCT value AS session_id FROM json_each(?)
                 ), matches AS (
                     SELECT r.session_id, c.id AS chain_id, c.title, NULL AS task_id, 0 AS priority, c.rowid AS ordinal
-                    FROM chain c JOIN requested r ON r.session_id = c.root_agent || ':' || c.root_session_id
+                    FROM display_chain c JOIN requested r ON r.session_id = c.root_agent || ':' || c.root_session_id
                     UNION ALL
                     SELECT r.session_id, c.id, c.title, t.id, 1, t.rowid
                     FROM task t JOIN requested r ON r.session_id = t.agent || ':' || t.child_session_id
-                    JOIN chain c ON c.id = t.chain_id
+                    JOIN display_chain c ON c.id = t.chain_id
                 ), ranked AS (
                     SELECT *, row_number() OVER (PARTITION BY session_id ORDER BY priority DESC, ordinal DESC) AS rank
                     FROM matches

@@ -68,6 +68,14 @@ struct SessionSidebar: View {
             }
             footer
         }
+        .alert("重命名", isPresented: Binding(
+            get: { model.renameTarget != nil }, set: { if !$0 { model.renameTarget = nil } }
+        ), presenting: model.renameTarget) { target in
+            TextField("标题", text: Binding(get: { model.renameText }, set: { model.renameText = $0 }))
+            Button("取消", role: .cancel) {}
+            Button("保存") { model.rename(target) }
+                .disabled(model.renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
         .alert("删除工作区？", isPresented: Binding(
             get: { deletingWorkspace != nil }, set: { if !$0 { deletingWorkspace = nil } }
         ), presenting: deletingWorkspace) { workspace in
@@ -250,6 +258,8 @@ struct SessionSidebar: View {
                     Button("打开主会话") { model.openSession(group.root.id) }
                     Button("显示编排") { model.openOrchestration(group) }
                     Button("进入全尺寸链路视图") { model.openChain(id: chainID) }
+                    Divider()
+                    TitleActions(model: model, target: .chain(chainID), title: group.title)
                 }
                 Button {
                     chainExpansion[chainID] = !expanded
@@ -369,6 +379,14 @@ struct SessionSidebar: View {
                     Text("等待同步")
                 }
                 Spacer(minLength: 0)
+                if model.namingPaused {
+                    Button("起名已暂停") {
+                        model.settingsTab = .general
+                        openSettings()
+                    }
+                    .foregroundStyle(.orange)
+                    .help(model.namingResult ?? "")
+                }
                 if model.statuses.values.contains(where: { $0.storageError != nil }) {
                     Button {
                         model.settingsTab = .index
@@ -444,6 +462,17 @@ private struct SidebarSessionRow: View {
     }
 }
 
+private struct TitleActions: View {
+    let model: AppModel
+    let target: TitleTarget
+    let title: String
+
+    var body: some View {
+        Button("重命名…") { model.beginRename(target, title: title) }
+        Button("重新起名") { model.nameTitles(target) }.disabled(model.namingProcess != nil)
+    }
+}
+
 private struct SessionActions: View {
     let model: AppModel
     let session: Session
@@ -451,6 +480,7 @@ private struct SessionActions: View {
     var body: some View {
         TerminalActions(model: model, session: session)
         Divider()
+        TitleActions(model: model, target: .session(session.id), title: session.title)
         Button("在 Finder 中显示工作目录") {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: session.cwd)])
         }.disabled(!FileManager.default.fileExists(atPath: session.cwd))

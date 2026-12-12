@@ -107,9 +107,11 @@ extension SessionSources {
             }
         }
         let firstUser = transcript.messages.first { $0.role == .user && $0.kind == .text }
-        let title = nonempty(description) ?? nonempty(customTitle) ?? nonempty(summary) ?? firstLine(firstUser?.text) ?? "（无标题）"
+        let nativeTitle = nonempty(description) ?? nonempty(customTitle) ?? nonempty(summary)
+        let title = nativeTitle ?? firstLine(firstUser?.text) ?? "（无标题）"
         let session = Session(agent: "claude", nativeID: id, cwd: cwd, title: title,
-                              startedAt: start ?? 0, updatedAt: end ?? 0, parentSessionID: parent, sourcePath: url.path)
+                              startedAt: start ?? 0, updatedAt: end ?? 0, parentSessionID: parent, sourcePath: url.path,
+                              titleSource: nativeTitle == nil ? "fallback" : "native")
         return SessionUpdate(session: session, position: position, messages: transcript.messages)
     }
 
@@ -149,7 +151,8 @@ extension SessionSources {
                 let end = try row.decode(Double.self, forColumn: "updated_ms") / 1000
                 let session = Session(agent: "codex", nativeID: id, cwd: row["cwd"] ?? "", title: title,
                                       startedAt: start, updatedAt: end,
-                                      parentSessionID: nonempty(parent).map { "codex:" + $0 }, sourcePath: path)
+                                      parentSessionID: nonempty(parent).map { "codex:" + $0 }, sourcePath: path,
+                                      titleSource: nonempty(row["name"]) == nil ? "fallback" : "native")
                 let url = URL(fileURLWithPath: path)
                 let position = path.isEmpty ? nil : try SessionFilePosition.read(url)
                 if let old, old.position == position {
@@ -232,7 +235,8 @@ extension SessionSources {
                 let end = try row.decode(Double.self, forColumn: "time_updated") / 1000
                 let session = Session(agent: "opencode", nativeID: id, cwd: row["directory"] ?? "",
                                       title: nonempty(row["title"]) ?? "（无标题）", startedAt: start, updatedAt: end,
-                                      parentSessionID: nonempty(row["parent_id"]).map { "opencode:" + $0 }, sourcePath: openCode.path)
+                                      parentSessionID: nonempty(row["parent_id"]).map { "opencode:" + $0 }, sourcePath: openCode.path,
+                                      titleSource: nonempty(row["title"]) == nil ? "fallback" : "native")
                 if let old, old.session.sourcePath == session.sourcePath, session.updatedAt <= old.session.updatedAt {
                     return SessionUpdate(session: session)
                 }
@@ -315,7 +319,8 @@ extension SessionSources {
         let cwd = uris.first.flatMap { URL(string: $0) }.flatMap { $0.isFileURL ? $0.path : nil } ?? ""
         let title = nonempty(row["title"]) ?? firstLine(row["preview"]) ?? "（无标题）"
         return Session(agent: "agy", nativeID: id, cwd: cwd, title: title, startedAt: time, updatedAt: time,
-                       parentSessionID: nonempty(row["parent_conversation_id"]).map { "agy:" + $0 }, sourcePath: sourcePath)
+                       parentSessionID: nonempty(row["parent_conversation_id"]).map { "agy:" + $0 }, sourcePath: sourcePath,
+                       titleSource: nonempty(row["title"]) == nil ? "fallback" : "native")
     }
 }
 

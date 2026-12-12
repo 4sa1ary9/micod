@@ -47,6 +47,25 @@ final class AppModel {
     private(set) var isLoadingSession = false
     private(set) var isEditingWorkspaces = false
     private(set) var isUpdatingRegistry = false
+    var automaticNaming = UserDefaults.standard.object(forKey: "automaticNaming") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(automaticNaming, forKey: "automaticNaming") }
+    }
+    var namingAgent = UserDefaults.standard.string(forKey: "namingAgent") ?? "opencode" {
+        didSet {
+            UserDefaults.standard.set(namingAgent, forKey: "namingAgent")
+            if oldValue != namingAgent { namingModel = "" }
+        }
+    }
+    var namingModel = UserDefaults.standard.string(forKey: "namingModel") ?? "" {
+        didSet { UserDefaults.standard.set(namingModel, forKey: "namingModel") }
+    }
+    private(set) var namingResult = UserDefaults.standard.string(forKey: "namingResult") {
+        didSet { UserDefaults.standard.set(namingResult, forKey: "namingResult") }
+    }
+    private(set) var namingProcess: Runner.Turn?
+    private(set) var namingPaused = false
+    var renameTarget: TitleTarget?
+    var renameText = ""
     var settingsWorkspaceID: String?
     var hiddenSessions: [Session] = []
     var deletingSession: Session?
@@ -298,7 +317,11 @@ final class AppModel {
             var next: Bool? = full
             while let full = next {
                 do {
-                    _ = try await Task.detached(priority: .utility) { try indexer.sync(full: full) }.value
+                    let summaries = try await Task.detached(priority: .utility) { try indexer.sync(full: full) }.value
+                    // 起名 Agent 自身也会触发文件监听，空同步不再启动下一批。
+                    if automaticNaming, !namingPaused, watcher == nil || summaries.contains(where: { $0.updatedCount > 0 }) {
+                        nameTitles(automatic: true)
+                    }
                     if watcher == nil {
                         watcher = try SessionWatcher(sources: sources) { [weak self] in
                             Task { @MainActor in self?.requestSync() }
@@ -314,6 +337,55 @@ final class AppModel {
                 }
                 next = queuedFullSync
                 queuedFullSync = nil
+            }
+        }
+    }
+
+    func beginRename(_ target: TitleTarget, title: String) {
+        renameText = title
+        renameTarget = target
+    }
+
+    func rename(_ target: TitleTarget) {
+        guard let library else { return }
+        do {
+            try library.rename(target, title: renameText)
+            refresh()
+        } catch { report(error) }
+    }
+
+    func nameTitles(_ target: TitleTarget? = nil, automatic: Bool = false) {
+        guard let library, namingProcess == nil else { return }
+        if !automatic, target == nil { namingPaused = false }
+        guard let agent = agents[namingAgent] else {
+            namingResult = "找不到起名 Agent，请在通用设置中重新选择。"
+            namingPaused = true
+            if !automatic { errorMessage = namingResult }
+            return
+        }
+        let process = Runner.Turn()
+        namingProcess = process
+        let model = namingModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { namingProcess = nil }
+            do {
+                let result = try await Task.detached(priority: .utility) {
+                    try library.generateTitles(using: agent, model: model.isEmpty ? nil : model, target: target,
+                                               process: process)
+                }.value
+                if let target, let suggestion = result.suggestion {
+                    beginRename(target, title: suggestion)
+                    namingResult = "已提供建议，保留手动标题。"
+                } else if result.count > 0 {
+                    namingResult = "\(agent.name) 已为 \(result.count) 项起名。"
+                    refresh()
+                } else if !automatic {
+                    namingResult = "没有待起名的会话或编排。"
+                }
+            } catch {
+                namingPaused = true
+                namingResult = error.localizedDescription
+                if !automatic { report(error) }
             }
         }
     }

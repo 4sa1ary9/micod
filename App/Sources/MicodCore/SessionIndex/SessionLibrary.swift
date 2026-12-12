@@ -122,7 +122,7 @@ public struct SessionLibrary: Sendable {
     }
 
     public func hiddenSessions() throws -> [Session] {
-        try fetchSessions("SELECT * FROM session WHERE id IN (SELECT session_id FROM hidden_session) ORDER BY updated_at DESC",
+        try fetchSessions("SELECT * FROM display_session WHERE id IN (SELECT session_id FROM hidden_session) ORDER BY updated_at DESC",
                           arguments: [])
     }
 
