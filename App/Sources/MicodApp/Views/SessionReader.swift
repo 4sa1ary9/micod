@@ -256,7 +256,8 @@ struct SessionReader: View {
             .font(.caption)
             .foregroundStyle(.secondary)
 
-            if let chain = reading.chain {
+            // 已经在这条链路的检查器里时不再显示跳转。
+            if let chain = reading.chain, !(model.showingChain && model.chain?.summary.id == chain.chainID) {
                 Button {
                     model.openChain(id: chain.chainID, taskID: chain.taskID)
                 } label: {
