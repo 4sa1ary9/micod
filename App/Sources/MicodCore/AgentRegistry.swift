@@ -1,0 +1,120 @@
+import Foundation
+
+public struct AgentDefinition: Decodable, Sendable {
+    public let id: String
+    public let name: String
+    public let executable: String
+    public let enabled: Bool
+    public let unavailableReason: String?
+    public let output: String
+    public let start: [String]
+    public let resume: [String]
+    public let permission: [String: [String]]
+    public let terminalResume: [String]
+    public let history: String?
+
+    func arguments(cwd: String, sessionID: String?, permission mode: String, model: String?) throws -> [String] {
+        guard let permissionArguments = permission[mode] else {
+            throw MicodError("Agent \(id) 未配置 \(mode) 权限参数")
+        }
+        let template = sessionID == nil ? start : resume
+        return template.flatMap { argument -> [String] in
+            switch argument {
+            case "{cwd}": return [cwd]
+            case "{session_id}": return sessionID.map { [$0] } ?? []
+            case "{permission}": return permissionArguments
+            case let argument where argument.hasPrefix("{model?:") && argument.hasSuffix("}"):
+                return model.map { [String(argument.dropFirst(8).dropLast()), $0] } ?? []
+            default: return [argument]
+            }
+        }
+    }
+
+    func executableURL() throws -> URL {
+        var path = executable
+        if !path.hasPrefix("/") {
+            let lookup = Process()
+            let output = Pipe()
+            lookup.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            lookup.arguments = ["-lc", #"command -v -- "$1""#, "micod", executable]
+            lookup.standardOutput = output
+            lookup.standardError = FileHandle.nullDevice
+            try lookup.run()
+            let data = try output.fileHandleForReading.readToEnd() ?? Data()
+            lookup.waitUntilExit()
+            path = lookup.terminationStatus == 0
+                ? String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
+                : ""
+        }
+        guard path.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: path) else {
+            throw MicodError("找不到可执行文件 \(executable)（Agent \(id)）")
+        }
+        return URL(fileURLWithPath: path)
+    }
+}
+
+struct AgentRegistry {
+    let agents: [AgentDefinition]
+
+    init(home: URL) throws {
+        let url = home.appending(path: "agents.json")
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            data = Data(Self.defaultJSON.utf8)
+            try data.write(to: url, options: .atomic)
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        agents = try decoder.decode([AgentDefinition].self, from: data)
+    }
+
+    func availableAgent(_ id: String) throws -> AgentDefinition {
+        guard let agent = agents.first(where: { $0.id == id }) else {
+            throw MicodError("未知 Agent：\(id)")
+        }
+        guard agent.enabled else { throw MicodError("Agent \(id) 未启用") }
+        if let reason = agent.unavailableReason, !reason.isEmpty {
+            throw MicodError("Agent \(id) 不可用：\(reason)")
+        }
+        return agent
+    }
+
+    private static let defaultJSON = """
+    [
+      {
+        "id": "claude", "name": "Claude Code", "executable": "claude", "enabled": true,
+        "unavailable_reason": null, "output": "claude-stream-json",
+        "start": ["-p", "--output-format", "stream-json", "--verbose", "{permission}", "{model?:--model}"],
+        "resume": ["-p", "--output-format", "stream-json", "--verbose", "{permission}", "{model?:--model}", "--resume", "{session_id}"],
+        "permission": {"full": ["--permission-mode", "bypassPermissions"], "auto": ["--permission-mode", "auto"]},
+        "terminal_resume": ["--resume", "{session_id}"], "history": "claude"
+      },
+      {
+        "id": "codex", "name": "Codex", "executable": "codex", "enabled": true,
+        "unavailable_reason": null, "output": "codex-jsonl",
+        "start": ["exec", "--json", "--skip-git-repo-check", "-C", "{cwd}", "{permission}", "{model?:-m}", "-"],
+        "resume": ["exec", "resume", "{session_id}", "--json", "--skip-git-repo-check", "{permission}", "{model?:-m}", "-"],
+        "permission": {"full": ["--dangerously-bypass-approvals-and-sandbox"], "auto": ["--approve-for-me"]},
+        "terminal_resume": ["resume", "{session_id}"], "history": "codex"
+      },
+      {
+        "id": "opencode", "name": "OpenCode", "executable": "opencode", "enabled": true,
+        "unavailable_reason": null, "output": "opencode-json",
+        "start": ["run", "--standalone", "--format", "json", "{permission}", "{model?:-m}"],
+        "resume": ["run", "--standalone", "--format", "json", "{permission}", "{model?:-m}", "--session", "{session_id}"],
+        "permission": {"full": ["--auto"], "auto": ["--auto"]},
+        "terminal_resume": ["--session", "{session_id}"], "history": "opencode"
+      },
+      {
+        "id": "agy", "name": "Antigravity", "executable": "agy", "enabled": true,
+        "unavailable_reason": "当前无额度", "output": "agy-stream-json",
+        "start": ["-p", "--output-format", "stream-json", "{permission}", "{model?:--model}"],
+        "resume": ["-p", "--output-format", "stream-json", "{permission}", "{model?:--model}", "--conversation", "{session_id}"],
+        "permission": {"full": ["--dangerously-skip-permissions"], "auto": ["--mode", "auto"]},
+        "terminal_resume": ["--conversation", "{session_id}"], "history": "agy"
+      }
+    ]
+    """
+}

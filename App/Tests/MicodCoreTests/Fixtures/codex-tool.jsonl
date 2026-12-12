@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"01a265fc-8155-7363-b7f0-a548dd199c0f"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"我会运行 `ls` 查看当前目录。","phase":"commentary"}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc ls","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc ls","aggregated_output":"a.txt\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"`a.txt`","phase":"final_answer"}}
+{"type":"turn.completed","usage":{"input_tokens":40150,"cached_input_tokens":32512,"cache_write_input_tokens":0,"output_tokens":70,"reasoning_output_tokens":0}}

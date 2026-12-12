@@ -1,0 +1,185 @@
+import Foundation
+import GRDB
+import notify
+
+struct MicodError: LocalizedError {
+    let message: String
+
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+public enum TaskStatus: String, Codable, Sendable, DatabaseValueConvertible {
+    case queued, running, done, failed, canceled
+
+    var isFinished: Bool { self != .queued && self != .running }
+}
+
+struct TaskRecord: Decodable, FetchableRecord, Sendable {
+    static let databaseColumnDecodingStrategy = DatabaseColumnDecodingStrategy.convertFromSnakeCase
+
+    let id: String
+    let chainId: String
+    let parentTaskId: String?
+    let parentSessionId: String?
+    let agent: String
+    let model: String?
+    let permission: String
+    let cwd: String
+    let prompt: String
+    let status: TaskStatus
+    let childSessionId: String?
+    let resumedFrom: String?
+    let depth: Int
+    let result: String?
+    let error: String?
+
+    static func require(_ db: Database, _ id: String) throws -> Self {
+        guard let task = try fetchOne(db, sql: "SELECT * FROM task WHERE id = ?", arguments: [id]) else {
+            throw MicodError("任务不存在：\(id)")
+        }
+        return task
+    }
+}
+
+public struct TaskResult: Encodable, Sendable {
+    public let taskID: String
+    public let agent: String
+    public let status: TaskStatus
+    public let childSessionID: String?
+    public let result: String?
+    public let error: String?
+
+    init(task: TaskRecord) {
+        taskID = task.id
+        agent = task.agent
+        status = task.status
+        childSessionID = task.childSessionId
+        result = task.result
+        error = task.error
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case taskID = "task_id", agent, status, childSessionID = "child_session_id", result, error
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(taskID, forKey: .taskID)
+        try values.encode(agent, forKey: .agent)
+        try values.encode(status, forKey: .status)
+        try values.encode(childSessionID, forKey: .childSessionID)
+        if status.isFinished {
+            try values.encodeIfPresent(result, forKey: .result)
+            try values.encodeIfPresent(error, forKey: .error)
+        }
+    }
+}
+
+struct TaskStore: Sendable {
+    let home: URL
+    let pool: DatabasePool
+
+    static func defaultHome(environment: [String: String]) -> URL {
+        if let home = environment["MICOD_HOME"], !home.isEmpty {
+            return URL(fileURLWithPath: home, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/micod")
+    }
+
+    init(home: URL) throws {
+        self.home = home
+        try FileManager.default.createDirectory(at: home.appending(path: "logs"), withIntermediateDirectories: true)
+        var config = Configuration()
+        config.busyMode = .timeout(5)
+        pool = try DatabasePool(path: home.appending(path: "micod.db").path, configuration: config)
+        try Self.migrator.migrate(pool)
+    }
+
+    func write<T>(_ changes: (Database) throws -> T) throws -> T {
+        let value = try pool.write(changes)
+        notify_post("app.micod.changed")
+        return value
+    }
+
+    func task(_ id: String) throws -> TaskRecord {
+        try pool.read { try TaskRecord.require($0, id) }
+    }
+
+    static func addEvent(
+        _ db: Database, chainID: String, taskID: String, type: String, summary: String
+    ) throws {
+        try db.execute(sql: """
+            INSERT INTO event (chain_id, task_id, type, summary) VALUES (?, ?, ?, ?)
+            """, arguments: [chainID, taskID, type, summary])
+        try db.execute(sql: "UPDATE chain SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", arguments: [chainID])
+    }
+
+    func finish(task: TaskRecord, from previous: TaskStatus, result: String? = nil, error: String? = nil) throws {
+        let status: TaskStatus = error == nil ? .done : .failed
+        try write { db in
+            try db.execute(sql: """
+                UPDATE task SET status = ?, result = ?, error = ?, ended_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND status = ?
+                """, arguments: [status, result, error, task.id, previous])
+            if db.changesCount > 0 {
+                try Self.addEvent(db, chainID: task.chainId, taskID: task.id,
+                                  type: status == .done ? "finished" : "failed",
+                                  summary: error ?? "任务已完成")
+            }
+        }
+    }
+
+    private static var migrator: DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+        migrator.registerMigration("m0") { db in
+            try db.execute(sql: """
+                CREATE TABLE chain (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    workspace_id TEXT,
+                    title TEXT NOT NULL,
+                    root_session_id TEXT,
+                    root_agent TEXT,
+                    cwd TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE INDEX chain_root_session ON chain(root_session_id);
+                CREATE TABLE task (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    chain_id TEXT NOT NULL REFERENCES chain(id),
+                    parent_task_id TEXT REFERENCES task(id),
+                    parent_session_id TEXT,
+                    agent TEXT NOT NULL,
+                    model TEXT,
+                    effort TEXT,
+                    permission TEXT NOT NULL,
+                    cwd TEXT NOT NULL,
+                    prompt TEXT NOT NULL,
+                    plan_node TEXT,
+                    deviation TEXT,
+                    status TEXT NOT NULL,
+                    pid INTEGER,
+                    child_session_id TEXT,
+                    resumed_from TEXT REFERENCES task(id),
+                    depth INTEGER NOT NULL,
+                    result TEXT,
+                    error TEXT,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    started_at TEXT,
+                    ended_at TEXT
+                );
+                CREATE INDEX task_child_session ON task(child_session_id);
+                CREATE TABLE event (
+                    id INTEGER PRIMARY KEY,
+                    ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    chain_id TEXT NOT NULL REFERENCES chain(id),
+                    task_id TEXT REFERENCES task(id),
+                    type TEXT NOT NULL,
+                    summary TEXT
+                );
+                """)
+        }
+        return migrator
+    }
+}

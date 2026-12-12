@@ -1,0 +1,7 @@
+{"type":"system","subtype":"hook_started","session_id":"226d5d53-54c4-4555-9f11-a51d68b4fda1"}
+{"type":"system","subtype":"hook_started","session_id":"226d5d53-54c4-4555-9f11-a51d68b4fda1"}
+{"type":"system","subtype":"hook_response","session_id":"226d5d53-54c4-4555-9f11-a51d68b4fda1"}
+{"type":"system","subtype":"hook_response","session_id":"226d5d53-54c4-4555-9f11-a51d68b4fda1"}
+{"type":"system","subtype":"init","cwd":"/tmp/micod-fixture","session_id":"226d5d53-54c4-4555-9f11-a51d68b4fda1","model":"no-such-model","permissionMode":"default","claude_code_version":"2.1.345"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"There's an issue with the selected model (no-such-model). It may not exist or you may not have access to it. Run --model to pick a different model."}]},"session_id":"226d5d53-54c4-4555-9f11-a51d68b4fda1"}
+{"type":"result","subtype":"success","is_error":true,"result":"There's an issue with the selected model (no-such-model). It may not exist or you may not have access to it. Run --model to pick a different model.","session_id":"226d5d53-54c4-4555-9f11-a51d68b4fda1","num_turns":1,"duration_ms":1586,"stop_reason":"stop_sequence"}

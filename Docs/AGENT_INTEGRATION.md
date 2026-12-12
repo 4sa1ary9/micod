@@ -2,11 +2,11 @@
 
 > 规定 Agent 登记表、无头运行方式、MCP 注册、原生会话存储的解析与工作区归类。调用协议见 [DELEGATION_SPEC.md](DELEGATION_SPEC.md)。
 >
-> 本文的命令参数于 2026-12-11 在开发机上用 `--help` 核实，版本为 Claude Code 2.1.345、codex-cli 0.176.0、opencode 2.5.1、agy 1.5.29。标“M0 实测”的项目，帮助文本没有给出足够信息，需要实际运行确认。
+> 本文的命令参数于 2026-12-11 在开发机上用 `--help` 核实，2026-12-12 M0 实际运行确认（Claude Code 2.1.345、codex-cli 0.177.1、opencode 2.5.1；agy 1.5.29 当前无额度，只核对了帮助文本）。实测细节和样本字段见 [OPEN_SOURCE_REFERENCES.md §4](OPEN_SOURCE_REFERENCES.md)。
 
 ## 1. 登记表 `agents.json`
 
-每个 Agent 一条记录。Runner、`list_agents` 和设置界面都只读这张表。接入新 Agent 只需追加一条，不改代码。默认版本随应用包分发，首次启动时复制到 `~/Library/Application Support/micod/agents.json`。
+每个 Agent 一条记录。Runner、`list_agents` 和设置界面都只读这张表。接入新 Agent 只需追加一条，不改代码。默认版本以常量写在 MicodCore 里，`agents.json` 不存在时写出到 `~/Library/Application Support/micod/agents.json`，之后只读这个文件。
 
 ```json
 {
@@ -16,8 +16,8 @@
   "enabled": true,
   "unavailable_reason": null,
   "output": "codex-jsonl",
-  "start": ["exec", "--json", "-C", "{cwd}", "{model?:-m}", "{prompt_stdin}"],
-  "resume": ["exec", "resume", "{session_id}", "--json", "{model?:-m}", "{prompt_stdin}"],
+  "start": ["exec", "--json", "--skip-git-repo-check", "-C", "{cwd}", "{permission}", "{model?:-m}", "-"],
+  "resume": ["exec", "resume", "{session_id}", "--json", "--skip-git-repo-check", "{permission}", "{model?:-m}", "-"],
   "permission": {
     "full": ["--dangerously-bypass-approvals-and-sandbox"],
     "auto": ["--approve-for-me"]
@@ -30,17 +30,27 @@
 - `enabled` 为 `false` 的 Agent 不出现在 `list_agents` 中。`unavailable_reason` 不为空时，Agent 仍会列出但标为不可用，`delegate` 会直接返回这个原因；用于额度暂时用完等情况，在设置中切换。Antigravity 默认填“当前无额度”。
 - `output` 指定输出解析器，由代码内置，目前有四个：`claude-stream-json`、`codex-jsonl`、`opencode-json`、`agy-stream-json`。新 Agent 可以复用已有的解析器；如果输出格式不同，就需要新增一个解析器（这是唯一需要改代码的情况）。
 - `history` 指定会话索引器，可以为空，为空表示不归集历史会话。
-- 占位符：`{cwd}`、`{session_id}`、`{prompt_stdin}`（任务内容走标准输入）、`{model?:-m}`（指定了模型才展开成 `-m <model>`）。
+- 占位符：`{cwd}`、`{session_id}`、`{permission}`（展开为当前权限模式对应的参数）、`{model?:-m}`（指定了模型才展开成 `-m <model>`）。任务内容一律写入标准输入后关闭；Codex 模板里的 `-` 是字面量，表示从标准输入读。
 - 可执行文件的查找顺序：登记表中的绝对路径 → 用户登录 shell 的 `PATH`（从 `zsh -lc 'command -v …'` 取得）。
 
 ## 2. 无头运行
 
 | Agent | 新开会话 | 续接 | 完全放行 | Auto 模式 | 会话 ID 来源 |
 |---|---|---|---|---|---|
-| Claude Code | `claude -p --output-format stream-json`（是否必须加 `--verbose`，M0 实测），任务走 stdin | `--resume <id>` | `--permission-mode bypassPermissions` | `--permission-mode auto` | 流中 `system/init` 事件的 `session_id` |
-| Codex | `codex exec --json -C <cwd>`，任务走 stdin 或作为参数 | `codex exec resume <id> --json` | `--dangerously-bypass-approvals-and-sandbox` | `--approve-for-me`（自动审核，配合 workspace-write 沙箱） | JSONL 中的线程开始事件（字段名 M0 实测） |
-| OpenCode | `opencode run --format json` | `--session <id>` | `--auto` | `--auto` | JSON 事件里的 session ID（M0 实测） |
-| Antigravity | `agy -p --output-format stream-json` | `--conversation <id>` | `--dangerously-skip-permissions` | `--mode auto` | `conversation_id`；当前没有额度，实测延后 |
+| Claude Code | `claude -p --output-format stream-json --verbose`（`--verbose` 必须加，否则直接报错） | 加 `--resume <id>`，会话 ID 不变 | `--permission-mode bypassPermissions` | `--permission-mode auto` | 每行都带 `session_id`；`system/init` 一定有 |
+| Codex | `codex exec --json --skip-git-repo-check -C <cwd> -` | `codex exec resume <id> --json --skip-git-repo-check -`（没有 `-C`，靠子进程工作目录），线程 ID 不变 | `--dangerously-bypass-approvals-and-sandbox` | `--approve-for-me`（自动审核，配合 workspace-write 沙箱） | 第一行 `thread.started` 的 `thread_id` |
+| OpenCode | `opencode run --standalone --format json`（必须加 `--standalone`，见下） | 加 `--session <id>`，会话 ID 不变 | `--auto` | `--auto` | 每行顶层的 `sessionID` |
+| Antigravity | `agy -p --output-format stream-json` | `--conversation <id>` | `--dangerously-skip-permissions` | `--mode auto` | `conversation_id`；当前没有额度，待实测（包括能否从 stdin 读任务） |
+
+三家都从标准输入读任务内容。最终回复和错误的取法：
+
+| Agent | 最终回复 | 失败 |
+|---|---|---|
+| Claude Code | `result` 行，`is_error` 为 false 时取 `result`（其后还可能有 `system/task_summary` 行） | `result` 行 `is_error` 为 true，退出码 1，`result` 即错误说明 |
+| Codex | 最后一条 `item.completed` 且 `item.type == agent_message`（`phase == final_answer`） | `turn.failed.error.message` 或顶层 `type == error`；`item.type == error` 只是警告 |
+| OpenCode | `step_finish` 且 `reason == stop` 的那一步里累积的 `text` | 顶层 `type == error` 的 `error.message`，退出码 1 |
+
+- **OpenCode 的后台服务**：`opencode run` 默认连接后台服务（`opencode service`）。服务在运行时，MCP 子进程由服务启动，拿不到 Runner 注入的环境变量；`--standalone` 让每次运行使用私有服务，环境变量能正常传到 MCP 子进程。
 
 解析器统一输出以下几种事件，Runner 只关心这些：
 
@@ -59,13 +69,16 @@
 
 主 Agent 和子 Agent 都需要能访问 `micod mcp`。设置界面提供“注册到 Agent”的入口：先显示将要执行的命令，用户确认后才执行，并且可以撤销。
 
-| Agent | 注册方式（M0 实测确认具体写法） |
-|---|---|
-| Claude Code | `claude mcp add --scope user micod -- <micod 路径> mcp`；子 Agent 运行时也可以用 `--mcp-config` 临时加载 |
-| Codex | `codex mcp add micod -- <micod 路径> mcp` |
-| OpenCode | 在 `~/.config/opencode/opencode.json` 的 `mcp` 字段中加入本地命令项（或使用 `opencode mcp` 子命令） |
-| Antigravity | `agy mcp add …` |
+| Agent | 注册命令（已核对帮助文本；M0 测试只用临时加载，未写入全局配置） | 临时加载（测试用） |
+|---|---|---|
+| Claude Code | `claude mcp add --scope user micod -- <micod 路径> mcp` | `claude --mcp-config <file.json>`（`{"mcpServers":{"micod":{"command":…,"args":["mcp"]}}}`） |
+| Codex | `codex mcp add micod -- <micod 路径> mcp` | `codex exec -c 'mcp_servers.micod.command="…"' -c 'mcp_servers.micod.args=["mcp"]'` |
+| OpenCode | `opencode mcp add --global micod -- <micod 路径> mcp` | 环境变量 `OPENCODE_CONFIG=<file.json>`（`{"mcp":{"micod":{"type":"local","command":[…,"mcp"]}}}`，与全局配置合并） |
+| Antigravity | `agy mcp add micod <micod 路径> mcp` | 待实测 |
 
+- MCP 子进程的环境变量：Claude Code 和 OpenCode 把自身环境原样传给 MCP 子进程；Codex 只传白名单（`HOME`、`PATH`、`SHELL`、`TMPDIR`、`USER` 等），其他变量需要在该服务的配置里写 `env_vars = [...]`。因此 `micod mcp` 识别嵌套调用不依赖 `MICOD_*` 环境变量，见 [DELEGATION_SPEC.md §7](DELEGATION_SPEC.md)。
+- 三家都会先发 `server/discover`（2026-07-28 新协议的探测），收到 -32601 后回落到 `initialize`。
+- 阻塞时长：Codex 的 MCP 工具调用超过 300 秒报超时；Claude Code、OpenCode 阻塞 590 秒正常返回。`wait` 的上限据此定为 280 秒。
 - `micod` 可执行文件放在应用包的 `Contents/Helpers/micod` 中。设置里的“安装命令行工具”会在 `~/.local/bin/micod` 建立软链接。
 - 只新增 micod 自己的条目，不修改、不删除用户已有的配置项（例如现有的 Vibe Island 和 herdr 钩子）。
 
@@ -104,7 +117,7 @@
 
 在 Ghostty 中新开一个标签页，切到会话的 `cwd`，执行登记表的 `terminal_resume`：
 
-| Agent | 命令（M0 实测） |
+| Agent | 命令（M0 已核对帮助文本，M1 实现时在终端实跑确认） |
 |---|---|
 | Claude Code | `claude --resume <id>` |
 | Codex | `codex resume <id>` |

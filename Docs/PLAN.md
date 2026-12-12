@@ -114,7 +114,7 @@ micod 是 macOS 原生的多 Agent 协作工具，面向本机单用户。它要
 | `App/Sources/MicodCLI/` | 命令行 `micod`：`mcp` 子命令（stdio MCP 服务）、`agents`、`delegate`、`wait`、`cancel`、`plan`、`index`，以及内部使用的 `run-task` |
 | `App/Sources/MicodApp/` | 菜单栏、主窗口、方案审核、设置、通知 |
 | `App/Tests/MicodCoreTests/` | 解析器 fixture、任务状态流转、偏离检测等核心测试 |
-| `Resources/` | `Info.plist.template`、默认 `agents.json`、第三方许可证 |
+| `Resources/` | `Info.plist.template`、第三方许可证 |
 | `Scripts/bundle.sh` | 构建、把 `micod` 打进应用包、签名、安装到 `/Applications` |
 
 依赖（版本以 M0 实测为准，详见 [开源参考](OPEN_SOURCE_REFERENCES.md)）：
@@ -152,7 +152,7 @@ flowchart TD
 
 数据目录 `~/Library/Application Support/micod/`：
 - `micod.db`：工作区、会话索引、消息全文、链路、方案、任务、事件
-- `agents.json`：Agent 登记表（首次启动时从应用包复制默认版本，之后由用户维护）
+- `agents.json`：Agent 登记表（不存在时由 micod 写出内置的默认版本，之后由用户维护）
 - `device-settings.json`：窗口状态、默认权限模式、方案默认模式、嵌套上限等本机偏好
 - `logs/<task-id>.log`：子 Agent 的原始输出，便于排查
 

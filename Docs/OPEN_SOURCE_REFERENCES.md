@@ -1,6 +1,6 @@
 # micod 开源参考与依赖 v0.1
 
-> 2026-12-11 调研。Star 数和版本号只反映调研当天的状态，不代表成熟度结论。依赖还没有在本项目中编译和实测，M0 实测后更新 §4。
+> 2026-12-11 调研，2026-12-12 M0 实测后更新 §2、§4。Star 数只反映调研当天的状态，不代表成熟度结论。
 
 ## 1. 产品参考
 
@@ -19,11 +19,13 @@
 
 ## 2. 依赖
 
-| 依赖 | 许可证 | 调研时版本 | 用途 |
+| 依赖 | 许可证 | 固定版本（M0） | 用途 |
 |---|---|---|---|
-| [modelcontextprotocol/swift-sdk](https://github.com/modelcontextprotocol/swift-sdk) | Apache-2.0（正在从 MIT 迁移，部分贡献仍是 MIT） | 1.0.0-rc.1（之前的稳定版为 0.12.1） | `micod mcp` 的 stdio 服务端 |
-| [groue/GRDB.swift](https://github.com/groue/GRDB.swift) | MIT | v7.12.1 | SQLite、迁移、WAL、FTS5 |
+| [modelcontextprotocol/swift-sdk](https://github.com/modelcontextprotocol/swift-sdk) | Apache-2.0（正在从 MIT 迁移，部分贡献仍是 MIT） | 0.12.1（不用 1.0.0-rc.1：它要求 macOS 15） | `micod mcp` 的 stdio 服务端 |
+| [groue/GRDB.swift](https://github.com/groue/GRDB.swift) | MIT | 7.12.1 | SQLite、迁移、WAL、FTS5 |
 | [apple/swift-argument-parser](https://github.com/apple/swift-argument-parser) | Apache-2.0 | 1.8.2 | `micod` 的子命令 |
+
+三个依赖都在 `Package.swift` 里用 `exact:` 固定。swift-sdk 带进来的间接依赖：swift-nio 2.106.0、swift-log 1.18.0、swift-system 1.9.1、swift-atomics 1.3.1、swift-collections 1.7.7（均为 Apache-2.0），mattt/eventsource 1.6.1（MIT）。打包时把这些许可证一并放进 `Resources/Licenses`。
 
 不引入其他依赖。进程管理用 Foundation `Process` / `posix_spawn`，文件监听用 FSEvents，跨进程通知用 Darwin notify，通知用 `UNUserNotificationCenter`，界面用 SwiftUI + AppKit。调用树的布局按 §3 的规则自己实现，不引入图布局库。
 
@@ -38,4 +40,31 @@
 
 ## 4. M0 实测记录
 
-（M0 完成后填写：依赖的固定版本、在 Swift 6.4 / macOS 14 部署目标下的编译结果、四家无头输出的样本字段、父会话识别采用的办法、未解决的问题。）
+2026-12-12，开发机 macOS 27.2，Swift 6.4.2（Command Line Tools，默认 SDK 27.2），Claude Code 2.1.345、codex-cli 0.177.1、opencode 2.5.1。
+
+**编译**：三个依赖在 macOS 14 部署目标下用默认 SDK（27.2）`swift build` / `swift test`（Swift Testing）通过，CLI 不涉及 Caby 遇到的 SwiftUI 宏问题；M1 加入界面后再确认是否需要改用 26.5 SDK。
+
+**无头运行**（新开、续接、取会话 ID、取最终回复、失败输出，三家全部跑通）：
+- Claude Code：`-p --output-format stream-json` 必须同时加 `--verbose`。每行带 `session_id`；续接后 ID 不变。最终回复在 `result` 行的 `result` 字段；失败时同一行 `is_error: true`、退出码 1。用户的 SessionStart 钩子在无头模式下也会运行（`system/hook_*` 行）。
+- Codex：首行 `{"type":"thread.started","thread_id":…}`；续接后 ID 不变。回复是 `item.completed` 中 `type: agent_message` 的项，最终一条 `phase: final_answer`；命令和 MCP 调用分别是 `command_execution`、`mcp_tool_call` 项。失败是 `turn.failed` / 顶层 `error`，退出码 1。不在 git 仓库内需要 `--skip-git-repo-check`。
+- OpenCode：每行顶层 `sessionID`（`ses_…`），事件为 `step_start`、`text`、`tool_use`、`step_finish`（`reason: tool-calls / stop`）、`error`。会话记录在 `opencode.db` 的 `session_v2.directory` 为进程工作目录。默认连接后台服务，需加 `--standalone`（见 AGENT_INTEGRATION §2）。
+- 精简后的样本放在 `App/Tests/MicodCoreTests/Fixtures/`。
+
+**MCP 客户端行为**（用一个记录全部请求的探针服务实测）：
+- 三家都先发 `server/discover`，收到 -32601 后回落到 `initialize`（Claude、OpenCode 用 2025-11-25，Codex 用 2025-06-18）。
+- swift-sdk 0.12.1 把 `ClientCapabilities.experimental` 声明为 `[String: String]`，Codex 发来的是 `{"codex/auth-change": {}}`，解码失败导致连接不上。处理：`micod mcp` 用一个包装 `StdioTransport` 的 Transport，在交给 SDK 前删掉 `initialize` 请求里的 `capabilities.experimental`。1.0.0-rc.1 已改成 `[String: Value]`，但要求 macOS 15。
+- 环境变量：Claude、OpenCode 原样传给 MCP 子进程；Codex 只传白名单（`HOME`、`LOGNAME`、`PATH`、`SHELL`、`TMPDIR`、`USER` 等），可用 `env_vars` 配置放行。
+- 工具调用阻塞上限：Codex 300 秒（超时报错并发送 `notifications/cancelled`）；Claude、OpenCode 590 秒正常。
+
+**父会话识别**：原计划的三种办法都不需要。三家都能直接拿到调用方会话 ID，采用办法见 DELEGATION_SPEC §7：Claude Code 用环境变量 `CLAUDE_CODE_SESSION_ID`；Codex 用 `tools/call` 的 `_meta.threadId`；OpenCode 用 `_meta["ai.opencode/sessionID"]`。调用方 Agent 由 `initialize` 的 `clientInfo.name` 判断。SessionStart 钩子映射和“最近会话文件”兜底不实现。
+
+**验收**：通过。均在临时 `MICOD_HOME` 下用真实 Agent 运行：
+- 主验收：`claude -p --mcp-config`（临时加载 micod）收到“让 Codex 列出当前目录的文件”，调用 `delegate(agent: codex)` 和 `wait`，拿到 Codex 的 `ls -la` 结果。`micod.db` 中链路 `root_agent = claude`、`root_session_id` 与任务 `parent_session_id` 都等于该 Claude 会话 ID，任务 `child_session_id` 为 Codex 线程 ID，事件依次为 delegated → started → session_bound → activity → finished。注意：用户全局 `~/.claude/CLAUDE.md` 的 Agent Delegation 规则会让 Claude 改用 `codex-worker`，验收时用 `--append-system-prompt` 指定使用 micod 工具；全局规则按 PLAN §7 在 M2 后再改。
+- 命令行 `micod delegate` / `wait`：Claude、OpenCode、Codex 各新开一轮并续接一轮，续接后子会话 ID 不变，回复正确。
+- Codex 和 OpenCode 作为主 Agent 调用 micod：均连接成功（Codex 依赖上面的 initialize 兼容处理），链路的 `root_session_id` 分别为 Codex 线程 ID 和 OpenCode 会话 ID。
+- 嵌套调用（子 Agent 再调 micod）需要子 Agent 能加载 micod MCP，留到 M2 验收。
+
+**未解决 / 待实测**：
+- Antigravity：无额度，无头输出、stdin 输入、MCP 注册和会话 ID 来源均待实测；登记表中默认标为不可用。
+- “在终端继续”的四条命令只核对了帮助文本，M1 实现时实跑。
+- 全局注册命令（AGENT_INTEGRATION §3）未执行，M0 只用临时加载；正式注册在设置界面经用户确认后执行。

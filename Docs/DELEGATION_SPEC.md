@@ -15,10 +15,10 @@
 | 工具 | 参数 | 返回 | 命令行 |
 |---|---|---|---|
 | `list_agents` | — | 可用 Agent 列表：名称、默认模型、可选模型、是否可用、不可用原因 | `micod agents` |
-| `plan_propose` | `title`、`goal`、`nodes[]`、`mode?`（`auto` / `review`）、`wait_seconds?`（默认 600） | `{plan_id, status, nodes}` | `micod plan propose <file.json>` |
+| `plan_propose` | `title`、`goal`、`nodes[]`、`mode?`（`auto` / `review`）、`wait_seconds?`（默认 280，上限 280） | `{plan_id, status, nodes}` | `micod plan propose <file.json>` |
 | `plan_wait` | `plan_id`、`wait_seconds` | 同上 | `micod plan wait <id>` |
 | `delegate` | `agent`、`prompt`、`cwd?`（默认为调用方的工作目录）、`model?`、`effort?`、`plan_node?`、`resume_task_id?` | `{task_id}`，立即返回 | `micod delegate --to <agent> [--node k] [--resume t] <prompt 或 ->` |
-| `wait` | `task_ids[]`、`wait_seconds`（默认 600，上限 600） | 每个任务的 `status`；已结束的任务附带 `result` 和 `child_session_id` | `micod wait <id...>` |
+| `wait` | `task_ids[]`、`wait_seconds`（默认 280，上限 280） | 每个任务的 `status`；已结束的任务附带 `result` 和 `child_session_id` | `micod wait <id...>` |
 | `cancel` | `task_id` | 最新状态 | `micod cancel <id>` |
 
 `nodes[]` 的元素：
@@ -27,6 +27,8 @@
 { "key": "backend", "title": "实现导出接口", "agent": "codex", "model": null,
   "depends_on": ["design"], "brief": "……" }
 ```
+
+阻塞类工具（`wait`、`plan_propose`、`plan_wait`）单次最长 280 秒：Codex 作为 MCP 客户端时，工具调用超过 300 秒会被判超时（M0 实测）。到时仍未结束就返回当前状态，由主 Agent 再调一次。
 
 工具描述直接写进 MCP 的 tool description，要点如下：
 - 派出任务后立即返回，用 `wait` 获取结果；不要用 sleep 轮询。
@@ -51,7 +53,7 @@ MCP 服务的 `instructions` 字段（连接时一次性告诉主 Agent 的使�
 1. 主 Agent 调用 `plan_propose`。micod 创建或复用当前链路（§7），保存方案，`plan.title` 作为链路名称。
 2. 模式取值：参数指定优先，否则取设置中的默认模式（默认 `review`）。
    - `auto`：立即返回 `status: confirmed`。
-   - `review`：micod 发出通知，菜单栏显示待确认。工具阻塞等待，最长 `wait_seconds`。用户在方案审核界面修改各节点的 `agent`、`model`，然后确认或驳回。期间返回 `confirmed`（附修改后的节点）、`rejected`（附用户意见）或 `pending`（超时，主 Agent 再调 `plan_wait`）。
+   - `review`：micod 发出通知，菜单栏显示待确认。工具阻塞等待，最长 `wait_seconds`（上限 280 秒）。用户在方案审核界面修改各节点的 `agent`、`model`，然后确认或驳回。期间返回 `confirmed`（附修改后的节点）、`rejected`（附用户意见）或 `pending`（超时，主 Agent 再调 `plan_wait`）。
 3. 同一链路可以多次提交方案，以最新一次确认的版本为准，旧版本保留可查。
 4. 方案只用于展示和偏离检测（§8），micod 不按方案自动执行。
 
@@ -70,7 +72,7 @@ queued ──► running ──► done
   - 写入关键事件（§9）；
   - 原始输出追加到 `logs/<task-id>.log`；
   - 子进程退出后写入 `result` 和最终状态。
-- **续接**（`resume_task_id`）：新建一条任务，`resumed_from` 指向原任务，复用原任务的 `agent`、`cwd`、`child_session_id`，以 resume 命令启动。界面把同一子会话的多轮任务显示为一个节点的多轮。
+- **续接**（`resume_task_id`）：新建一条任务，`resumed_from` 指向原任务，复用原任务的 `agent`、`cwd`、`child_session_id`、链路、父节点和深度，以 resume 命令启动。原任务必须已结束且有子会话 ID。界面把同一子会话的多轮任务显示为一个节点的多轮。
 - `cancel`：对任务的进程组发送 SIGTERM，5 秒后仍未退出则发送 SIGKILL，状态置为 `canceled`。
 - 超时：不设默认超时。长任务是正常情况，用户可以在界面上取消。
 - 同一 Agent 连续失败不做自动重试。失败原因写入 `result`，由主 Agent 决定是换 Agent 还是续接。
@@ -92,17 +94,22 @@ queued ──► running ──► done
   - `MICOD_DEPTH`（父深度 + 1）
   - `MICOD_AGENT`（当前 Agent 名）
 
-  `delegate` 遇到以下情况直接返回错误并说明原因：`MICOD_DEPTH` 已达到上限（默认 2）；目标 Agent 与 `MICOD_AGENT` 相同。
+  这些变量供子 Agent 在 shell 里直接运行 `micod delegate` 等命令时识别上下文。`micod mcp` 不能只靠它们：Codex 只把白名单内的环境变量传给 MCP 子进程（M0 实测），所以 `micod mcp` 按 §7 的会话 ID 反查任务来识别嵌套。
+  `delegate` 遇到以下情况直接返回错误并说明原因：新任务深度超过上限（默认 2，主 Agent 深度为 0）；调用方是子 Agent，且目标 Agent 与它相同。
 - 子 Agent 要能嵌套调用，它的进程里需要有 `micod mcp`。注册方式见 [AGENT_INTEGRATION.md §3](AGENT_INTEGRATION.md)。
 
 ## 7. 链路与父会话识别
 
-- 子 Agent 进程（带 `MICOD_CHAIN_ID`）里调用工具：直接使用该链路，父任务为 `MICOD_TASK_ID`。
-- 主 Agent 里第一次调用 `plan_propose` 或 `delegate`：新建链路，归属调用方工作目录所在的工作区，并记录父会话。父会话 ID 按以下顺序获取（M0 验证可行的办法，只保留能用的）：
-  1. Agent 传给子进程（也就是 `micod mcp`）的会话 ID 环境变量（如有）；
-  2. 由 SessionStart 钩子维护的“进程号 → 会话 ID”映射，`micod mcp` 按自己的父进程号查找；
-  3. 兜底：在调用方工作目录下，找该 Agent 最近一次写入的会话文件。
-- 同一个 `micod mcp` 进程内的后续调用复用同一链路。用户可以在界面上把链路拆开或重命名。
+- **调用方会话 ID**（M0 实测，三家都能直接拿到，不需要钩子或猜测会话文件）：`micod mcp` 先按 `initialize` 请求的 `clientInfo.name` 判断调用方是哪家（`claude-code`、`codex-mcp-client`、`opencode`），再取会话 ID：
+  - Claude Code：MCP 子进程的环境变量 `CLAUDE_CODE_SESSION_ID`。只在调用方是 Claude Code 时采信，因为由 Claude 启动的其他 Agent 会继承这个变量。
+  - Codex：每次 `tools/call` 请求的 `_meta.threadId`（也在 `_meta["x-codex-turn-metadata"].thread_id`）。
+  - OpenCode：每次 `tools/call` 请求的 `_meta["ai.opencode/sessionID"]`。
+  - Antigravity：待实测。
+- **判断是否嵌套**，按顺序：
+  1. 进程环境里有 `MICOD_TASK_ID`：调用方是该任务的子 Agent（命令行和 Claude、OpenCode 的 MCP 都走这条）；
+  2. 调用方会话 ID 等于某个任务的 `child_session_id`：调用方是该任务（取最新一轮）的子 Agent；
+  3. 否则调用方是主 Agent。
+- 主 Agent 第一次调用 `plan_propose` 或 `delegate`：新建链路，归属调用方工作目录所在的工作区，`root_session_id` 记为调用方会话 ID。之后同一会话的调用（按 `root_session_id` 查找；拿不到会话 ID 时按同一个 `micod mcp` 进程）复用这条链路。用户可以在界面上把链路拆开或重命名。
 - 拿不到父会话时，链路照常建立，根节点显示为“未识别的会话”，并标出 Agent 和工作目录。
 
 ## 8. 偏离与并发检测
@@ -127,7 +134,7 @@ task(id, chain_id, parent_task_id, parent_session_id, agent, model, effort,
      status, pid, child_session_id, resumed_from, depth,
      result, error, created_at, started_at, ended_at)
 event(id, ts, chain_id, task_id, type, summary)
-     -- type: delegated | started | session_bound | finished | failed | canceled
+     -- type: delegated | started | session_bound | activity | finished | failed | canceled
      --       plan_proposed | plan_decided | concurrent_cwd
 ```
 

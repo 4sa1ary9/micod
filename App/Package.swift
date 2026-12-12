@@ -1,0 +1,32 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "micod",
+    defaultLocalization: "zh-Hans",
+    platforms: [.macOS(.v14)],
+    products: [
+        .library(name: "MicodCore", targets: ["MicodCore"]),
+        .executable(name: "micod", targets: ["MicodCLI"]),
+    ],
+    dependencies: [
+        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "0.12.1"),
+        .package(url: "https://github.com/groue/GRDB.swift.git", exact: "7.12.1"),
+        .package(url: "https://github.com/apple/swift-argument-parser.git", exact: "1.8.2"),
+    ],
+    targets: [
+        .target(
+            name: "MicodCore",
+            dependencies: [.product(name: "GRDB", package: "GRDB.swift")]
+        ),
+        .executableTarget(
+            name: "MicodCLI",
+            dependencies: [
+                "MicodCore",
+                .product(name: "MCP", package: "swift-sdk"),
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+            ]
+        ),
+        .testTarget(name: "MicodCoreTests", dependencies: ["MicodCore"], resources: [.copy("Fixtures")]),
+    ]
+)
