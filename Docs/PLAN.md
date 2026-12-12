@@ -153,7 +153,7 @@ flowchart TD
 数据目录 `~/Library/Application Support/micod/`：
 - `micod.db`：工作区、会话索引、消息全文、链路、方案、任务、事件
 - `agents.json`：Agent 登记表（不存在时由 micod 写出内置的默认版本，之后由用户维护）
-- `device-settings.json`：窗口状态、默认权限模式、方案默认模式、嵌套上限等本机偏好
+- `device-settings.json`：默认权限模式、方案默认模式、嵌套上限、子 Agent 前置说明等命令行也要读的本机偏好（窗口尺寸、选中项等界面状态由应用存在 UserDefaults）
 - `logs/<task-id>.log`：子 Agent 的原始输出，便于排查
 
 ## 6. 里程碑

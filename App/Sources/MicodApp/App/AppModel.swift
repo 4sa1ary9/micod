@@ -1,0 +1,348 @@
+import Foundation
+import MicodCore
+import Observation
+import notify
+
+@Observable @MainActor
+final class AppModel {
+    enum Scope: Hashable {
+        case workspace(String)
+        case unassigned
+    }
+
+    enum SettingsTab: Hashable {
+        case workspaces, index
+    }
+
+    struct Jump: Equatable {
+        let sessionID: String
+        let seq: Int
+        let request = UUID()
+    }
+
+    static let agentIDs = ["claude", "codex", "opencode", "agy"]
+
+    private(set) var agents: [String: AgentDefinition] = [:]
+    private(set) var workspaces: [Workspace] = []
+    private(set) var statuses: [String: SessionIndexStatus] = [:]
+    private(set) var installedAgents: Set<String> = []
+    private(set) var sessions: [Session] = []
+    private(set) var childCounts: [String: Int] = [:]
+    private(set) var hits: [SessionSearchHit] = []
+    private(set) var reading: ReadingSession?
+    private(set) var sessionID = UserDefaults.standard.string(forKey: "selectedSession")
+    private(set) var agent = UserDefaults.standard.string(forKey: "selectedAgent")
+    private(set) var scope: Scope?
+    private(set) var query = ""
+    private(set) var jump: Jump?
+    private(set) var selectedHitID: String?
+    private(set) var isSyncing = false
+    private(set) var isLoadingList = true
+    private(set) var isLoadingSession = false
+    private(set) var isEditingWorkspaces = false
+    var showSuggestions = false
+    var settingsTab: SettingsTab = .workspaces
+    var searchFocusRequest = 0
+    var errorMessage: String?
+
+    var isSearching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    @ObservationIgnored private let sources = SessionSources()
+    @ObservationIgnored private var library: SessionLibrary?
+    @ObservationIgnored private var watcher: SessionWatcher?
+    @ObservationIgnored private var notifyToken: Int32?
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private var queuedFullSync: Bool?
+    @ObservationIgnored private var notificationTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var listTask: Task<Void, Never>?
+    @ObservationIgnored private var readingTask: Task<Void, Never>?
+
+    deinit {
+        if let notifyToken { notify_cancel(notifyToken) }
+    }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        Task {
+            do {
+                let library = try await Task.detached { try SessionLibrary() }.value
+                self.library = library
+                do {
+                    let registry = try await Task.detached { try AgentRegistry() }.value
+                    agents = Dictionary(registry.agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                } catch {
+                    report(error)
+                }
+                registerNotifications()
+                refresh()
+                requestSync()
+            } catch {
+                isLoadingList = false
+                report(error)
+            }
+        }
+    }
+
+    func agentName(_ id: String) -> String {
+        agents[id]?.name ?? id
+    }
+
+    func selectScope(_ selection: Scope?) {
+        guard let selection, scope != selection else { return }
+        scope = selection
+        switch selection {
+        case let .workspace(id): UserDefaults.standard.set(id, forKey: "selectedWorkspace")
+        case .unassigned: UserDefaults.standard.set("", forKey: "selectedWorkspace")
+        }
+        if !isSearching {
+            openSession(nil)
+            sessions = []
+        }
+        loadList()
+    }
+
+    func selectAgent(_ id: String?) {
+        guard id != agent else { return }
+        agent = id
+        UserDefaults.standard.set(id, forKey: "selectedAgent")
+        if !isSearching {
+            sessions = []
+            if let reading, let id, reading.session.agent != id { openSession(nil) }
+        } else {
+            hits = []
+            selectedHitID = nil
+        }
+        loadList()
+    }
+
+    func setQuery(_ text: String) {
+        guard text != query else { return }
+        query = text
+        selectedHitID = nil
+        hits = []
+        loadList(debounce: isSearching)
+    }
+
+    func selectHit(_ id: String?) {
+        guard let hit = hits.first(where: { $0.id == id }) else { return }
+        selectedHitID = id
+        openSession(hit.sessionID, jump: Jump(sessionID: hit.sessionID, seq: hit.seq))
+    }
+
+    func openSession(_ id: String?, jump: Jump? = nil) {
+        if id != sessionID {
+            sessionID = id
+            UserDefaults.standard.set(id, forKey: "selectedSession")
+            reading = nil
+            if jump == nil { selectedHitID = nil }
+        }
+        self.jump = jump
+        loadReading()
+    }
+
+    func requestSync(full: Bool = false) {
+        guard let library else { return }
+        if isSyncing {
+            queuedFullSync = (queuedFullSync ?? false) || full
+            return
+        }
+        isSyncing = true
+        let indexer = SessionIndexer(library: library, sources: sources)
+        Task { [self] in
+            let refreshWhileSyncing = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled else { break }
+                    refresh()
+                }
+            }
+            defer {
+                refreshWhileSyncing.cancel()
+                isSyncing = false
+                refresh()
+            }
+            var next: Bool? = full
+            while let full = next {
+                do {
+                    _ = try await Task.detached(priority: .utility) { try indexer.sync(full: full) }.value
+                    if watcher == nil {
+                        watcher = try SessionWatcher(sources: sources) { [weak self] in
+                            Task { @MainActor in self?.requestSync() }
+                        }
+                    }
+                    if !UserDefaults.standard.bool(forKey: "offeredWorkspaceSetup") {
+                        let hasWorkspaces = try await Task.detached { try !library.workspaces().isEmpty }.value
+                        UserDefaults.standard.set(true, forKey: "offeredWorkspaceSetup")
+                        if !hasWorkspaces { showSuggestions = true }
+                    }
+                } catch {
+                    report(error)
+                }
+                next = queuedFullSync
+                queuedFullSync = nil
+            }
+        }
+    }
+
+    func suggestedRoots() async throws -> [SuggestedRoot] {
+        guard let library else { return [] }
+        return try await Task.detached(priority: .userInitiated) {
+            let existing = try Set(library.workspaces().flatMap(\.roots).map {
+                URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL.path
+            })
+            return try library.suggestedRoots().filter { !existing.contains($0.path) }
+        }.value
+    }
+
+    @discardableResult
+    func changeWorkspaces(
+        _ change: @escaping @Sendable (SessionLibrary) throws -> String?
+    ) async throws -> Bool {
+        guard let library, !isEditingWorkspaces else { return false }
+        isEditingWorkspaces = true
+        defer { isEditingWorkspaces = false }
+        do {
+            let id = try await Task.detached(priority: .userInitiated) { try change(library) }.value
+            let workspaces = try await Task.detached { try library.workspaces() }.value
+            applyWorkspaces(workspaces)
+            if let id { selectScope(.workspace(id)) }
+            refresh()
+            return true
+        } catch {
+            refresh()
+            throw error
+        }
+    }
+
+    func report(_ error: Error) {
+        errorMessage = error.localizedDescription
+    }
+
+    private func registerNotifications() {
+        var token: Int32 = 0
+        let status = notify_register_dispatch("app.micod.changed", &token, .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.notificationTask?.cancel()
+                self.notificationTask = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(300))
+                    guard !Task.isCancelled else { return }
+                    self?.refresh()
+                }
+            }
+        }
+        if status == NOTIFY_STATUS_OK {
+            notifyToken = token
+        } else {
+            errorMessage = "无法监听索引更新（\(status)）"
+        }
+    }
+
+    private func refresh() {
+        guard let library else { return }
+        let sources = sources
+        refreshTask?.cancel()
+        refreshTask = Task {
+            do {
+                let (workspaces, statuses, installed) = try await Task.detached(priority: .userInitiated) {
+                    let paths = [
+                        "claude": [sources.claudeProjects], "codex": [sources.codexState],
+                        "opencode": [sources.openCode], "agy": [sources.antigravityDesktop, sources.antigravityCLI],
+                    ]
+                    let installed = Set(paths.compactMap { id, urls in
+                        urls.contains { FileManager.default.fileExists(atPath: $0.path) } ? id : nil
+                    })
+                    return (try library.workspaces(), try library.indexStatus(), installed)
+                }.value
+                guard !Task.isCancelled else { return }
+                self.statuses = Dictionary(uniqueKeysWithValues: statuses.map { ($0.agent, $0) })
+                installedAgents = installed
+                applyWorkspaces(workspaces)
+                loadList(showProgress: false)
+                loadReading()
+            } catch {
+                guard !Task.isCancelled else { return }
+                isLoadingList = false
+                report(error)
+            }
+        }
+    }
+
+    private func applyWorkspaces(_ workspaces: [Workspace]) {
+        self.workspaces = workspaces
+        if scope == nil {
+            let saved = UserDefaults.standard.string(forKey: "selectedWorkspace")
+            if saved == "" {
+                scope = .unassigned
+            } else if let saved, workspaces.contains(where: { $0.id == saved }) {
+                scope = .workspace(saved)
+            } else {
+                scope = workspaces.first.map { .workspace($0.id) } ?? .unassigned
+            }
+        } else if case let .workspace(id) = scope, !workspaces.contains(where: { $0.id == id }) {
+            selectScope(workspaces.first.map { .workspace($0.id) } ?? .unassigned)
+        }
+    }
+
+    private func loadList(debounce: Bool = false, showProgress: Bool = true) {
+        guard let library, let scope else { return }
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let agent = agent
+        let workspaceID = if case let .workspace(id) = scope { id } else { nil as String? }
+        listTask?.cancel()
+        if showProgress { isLoadingList = true }
+        listTask = Task {
+            do {
+                if debounce { try await Task.sleep(for: .milliseconds(200)) }
+                guard !Task.isCancelled else { return }
+                if query.isEmpty {
+                    let (sessions, counts) = try await Task.detached(priority: .userInitiated) {
+                        (try library.sessions(workspaceID: workspaceID, agent: agent, unassignedOnly: scope == .unassigned),
+                         try library.childSessionCounts())
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    self.sessions = sessions
+                    childCounts = counts
+                } else {
+                    let hits = try await Task.detached(priority: .userInitiated) { try library.search(query, agent: agent) }.value
+                    guard !Task.isCancelled else { return }
+                    self.hits = hits
+                }
+                isLoadingList = false
+            } catch {
+                guard !Task.isCancelled else { return }
+                isLoadingList = false
+                report(error)
+            }
+        }
+    }
+
+    private func loadReading() {
+        readingTask?.cancel()
+        guard let library, let id = sessionID else {
+            isLoadingSession = false
+            return
+        }
+        isLoadingSession = reading == nil
+        readingTask = Task {
+            do {
+                let reading = try await Task.detached(priority: .userInitiated) {
+                    try ReadingSession.load(id: id, library: library)
+                }.value
+                guard !Task.isCancelled else { return }
+                self.reading = reading
+                isLoadingSession = false
+                if reading == nil, !isSyncing {
+                    sessionID = nil
+                    UserDefaults.standard.removeObject(forKey: "selectedSession")
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                isLoadingSession = false
+                report(error)
+            }
+        }
+    }
+}

@@ -17,25 +17,38 @@ public struct SessionLibrary: Sendable {
     public func createWorkspace(name: String, roots: [String], gitRemotes: [String] = []) throws -> Workspace {
         let workspace = Workspace(id: UUID().uuidString, name: name, roots: roots,
                                   gitRemotes: gitRemotes, createdAt: Date().timeIntervalSince1970)
-        try withIndexLock {
-            let workspaces = try self.workspaces() + [workspace]
-            let assignments = try reassignedSessions(workspaces)
-            try store.write { db in
-                try db.execute(sql: """
-                    INSERT INTO workspace (id, name, roots_json, git_remotes_json, created_at) VALUES (?, ?, ?, ?, ?)
-                    """, arguments: [workspace.id, name, Self.encodePaths(roots), Self.encodePaths(gitRemotes), workspace.createdAt])
-                try Self.assign(assignments, in: db)
-            }
-        }
+        try insert([workspace])
         return workspace
     }
 
+    /// 从常用目录一次建多个工作区，只重新归类一次。
     @discardableResult
-    public func createWorkspace(from suggestion: SuggestedRoot) throws -> Workspace {
-        let path = suggestion.path
-        let remote = WorkspaceMatcher.git(path, ["config", "--get", "remote.origin.url"])
-        return try createWorkspace(name: URL(fileURLWithPath: path).lastPathComponent,
-                                   roots: [path], gitRemotes: remote.map { [$0] } ?? [])
+    public func createWorkspaces(from suggestions: [SuggestedRoot]) throws -> [Workspace] {
+        let now = Date().timeIntervalSince1970
+        let workspaces = suggestions.enumerated().map { index, suggestion in
+            let remote = WorkspaceMatcher.git(suggestion.path, ["config", "--get", "remote.origin.url"])
+            // 归类时按创建时间决定先后，这里保留勾选列表的顺序。
+            return Workspace(id: UUID().uuidString, name: URL(fileURLWithPath: suggestion.path).lastPathComponent,
+                             roots: [suggestion.path], gitRemotes: remote.map { [$0] } ?? [],
+                             createdAt: now + Double(index) / 1000)
+        }
+        try insert(workspaces)
+        return workspaces
+    }
+
+    private func insert(_ new: [Workspace]) throws {
+        try withIndexLock {
+            let assignments = try reassignedSessions(try self.workspaces() + new)
+            try store.write { db in
+                for workspace in new {
+                    try db.execute(sql: """
+                        INSERT INTO workspace (id, name, roots_json, git_remotes_json, created_at) VALUES (?, ?, ?, ?, ?)
+                        """, arguments: [workspace.id, workspace.name, Self.encodePaths(workspace.roots),
+                                          Self.encodePaths(workspace.gitRemotes), workspace.createdAt])
+                }
+                try Self.assign(assignments, in: db)
+            }
+        }
     }
 
     @discardableResult
@@ -104,6 +117,16 @@ public struct SessionLibrary: Sendable {
                           arguments: [sessionID])
     }
 
+    public func childSessionCounts() throws -> [String: Int] {
+        try store.pool.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT parent_session_id, count(*) AS count FROM session
+                WHERE parent_session_id IS NOT NULL GROUP BY parent_session_id
+                """)
+            return Dictionary(uniqueKeysWithValues: rows.map { ($0["parent_session_id"], $0["count"]) })
+        }
+    }
+
     public func session(id: String) throws -> Session? {
         try fetchSessions("SELECT * FROM session WHERE id = ?", arguments: [id]).first
     }
@@ -162,7 +185,7 @@ public struct SessionLibrary: Sendable {
 
     public func suggestedRoots() throws -> [SuggestedRoot] {
         let rows = try store.pool.read { db in
-            try Row.fetchAll(db, sql: "SELECT cwd, agent, count(*) AS count FROM session GROUP BY cwd, agent")
+            try Row.fetchAll(db, sql: "SELECT cwd, agent, count(*) AS count FROM session WHERE parent_session_id IS NULL GROUP BY cwd, agent")
         }
         let home = WorkspaceMatcher.standardPath(FileManager.default.homeDirectoryForCurrentUser.path)
         let excluded = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders", home + "/Library"]

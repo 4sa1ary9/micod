@@ -46,6 +46,7 @@ micod 是 macOS 原生的多 Agent 协作工具，面向本机单用户：以工
 ## 6. 验证政策：最少必要验证
 
 - 纯文档、文案或资源修改，不编译也不测试。普通代码修改，用现有构建命令做一次编译检查。
+- 本机只有 Command Line Tools，默认的 27.2 SDK 加载不了 SwiftUI 宏，而 26.5 SDK 又找不到 Testing 宏插件，所以应用和测试分开构建：编译 `swift build --package-path App --sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk`；测试先 `swift build --package-path App --disable-sandbox --product micodPackageTests`，再 `swift test --package-path App --disable-sandbox --skip-build`；打包 `Scripts/bundle.sh`（产出 `build/micod.app`）。
 - 只为核心规则补测试：各家输出解析器、会话索引器（使用 fixture）、任务状态流转、续接链、嵌套与同类限制、偏离标记、方案审核的返回。不为 getter、样式或简单模型写测试。
 - 测试 Runner 时，用输出预录 JSON 流的假 Agent 可执行文件，不调用真实 Agent，也不消耗额度。真实 Agent 只在里程碑验收时手动运行。
 - 不写冒烟测试、临时验证脚本或覆盖率工程。不篡改测试，不放宽断言，不声称未执行的测试已通过。

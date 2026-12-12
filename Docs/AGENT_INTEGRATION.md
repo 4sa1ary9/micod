@@ -130,11 +130,13 @@
 
 在 Ghostty 中新开一个标签页，切到会话的 `cwd`，执行登记表的 `terminal_resume`：
 
-| Agent | 命令（M0 已核对帮助文本，M1 实现时在终端实跑确认） |
+| Agent | 命令（M1 实测：前三家在 Ghostty 新标签页中都能打开原会话；Antigravity 待实测） |
 |---|---|
 | Claude Code | `claude --resume <id>` |
 | Codex | `codex resume <id>` |
 | OpenCode | `opencode --session <id>` |
 | Antigravity | `agy --conversation <id>` |
 
-打开 Ghostty 标签页的做法参考开发机上 `~/.local/bin/codex-worker` 的 `launch_in_ghostty`（AppleScript）。没有安装 Ghostty 时改用 Terminal.app。
+打开 Ghostty 标签页的做法参考开发机上 `~/.local/bin/codex-worker` 的 `launch_in_ghostty`（AppleScript）：`new surface configuration` 设好工作目录，命令为 `/bin/zsh -lic '<续聊命令>; exec /bin/zsh -l'`，Agent 退出后保留 shell。没有安装 Ghostty 时改用 Terminal.app。
+
+脚本由 micod 启动 `/usr/bin/osascript` 子进程执行，不占用主线程：第一次使用时 macOS 会弹出“允许 micod 控制 Ghostty”的自动化授权，等待期间界面照常可用。用户拒绝后脚本返回 -1743，界面提示到「系统设置 › 隐私与安全性 › 自动化」中开启。

@@ -12,6 +12,18 @@ public struct AgentDefinition: Decodable, Sendable {
     public let permission: [String: [String]]
     public let terminalResume: [String]
     public let history: String?
+    public let icon: String?
+    public let color: String?
+
+    public static func defaultAppearance(for id: String) -> (icon: String, color: String?) {
+        switch id {
+        case "claude": ("asterisk", "#D97757")
+        case "codex": ("chevron.left.forwardslash.chevron.right", "#5B5BD6")
+        case "opencode": ("curlybraces", "#0E9F9A")
+        case "agy": ("paperplane", "#4285F4")
+        default: ("circle", nil)
+        }
+    }
 
     func arguments(cwd: String, sessionID: String?, permission mode: String, model: String?) throws -> [String] {
         guard let permissionArguments = permission[mode] else {
@@ -53,8 +65,14 @@ public struct AgentDefinition: Decodable, Sendable {
     }
 }
 
-struct AgentRegistry {
-    let agents: [AgentDefinition]
+public struct AgentRegistry: Sendable {
+    public let agents: [AgentDefinition]
+
+    public init(environment: [String: String] = ProcessInfo.processInfo.environment) throws {
+        let home = TaskStore.defaultHome(environment: environment)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try self.init(home: home)
+    }
 
     init(home: URL) throws {
         let url = home.appending(path: "agents.json")
@@ -85,6 +103,7 @@ struct AgentRegistry {
     [
       {
         "id": "claude", "name": "Claude Code", "executable": "claude", "enabled": true,
+        "icon": "asterisk", "color": "#D97757",
         "unavailable_reason": null, "output": "claude-stream-json",
         "start": ["-p", "--output-format", "stream-json", "--verbose", "{permission}", "{model?:--model}"],
         "resume": ["-p", "--output-format", "stream-json", "--verbose", "{permission}", "{model?:--model}", "--resume", "{session_id}"],
@@ -93,6 +112,7 @@ struct AgentRegistry {
       },
       {
         "id": "codex", "name": "Codex", "executable": "codex", "enabled": true,
+        "icon": "chevron.left.forwardslash.chevron.right", "color": "#5B5BD6",
         "unavailable_reason": null, "output": "codex-jsonl",
         "start": ["exec", "--json", "--skip-git-repo-check", "-C", "{cwd}", "{permission}", "{model?:-m}", "-"],
         "resume": ["exec", "resume", "{session_id}", "--json", "--skip-git-repo-check", "{permission}", "{model?:-m}", "-"],
@@ -101,6 +121,7 @@ struct AgentRegistry {
       },
       {
         "id": "opencode", "name": "OpenCode", "executable": "opencode", "enabled": true,
+        "icon": "curlybraces", "color": "#0E9F9A",
         "unavailable_reason": null, "output": "opencode-json",
         "start": ["run", "--standalone", "--format", "json", "{permission}", "{model?:-m}"],
         "resume": ["run", "--standalone", "--format", "json", "{permission}", "{model?:-m}", "--session", "{session_id}"],
@@ -109,6 +130,7 @@ struct AgentRegistry {
       },
       {
         "id": "agy", "name": "Antigravity", "executable": "agy", "enabled": true,
+        "icon": "paperplane", "color": "#4285F4",
         "unavailable_reason": "当前无额度", "output": "agy-stream-json",
         "start": ["-p", "--output-format", "stream-json", "{permission}", "{model?:--model}"],
         "resume": ["-p", "--output-format", "stream-json", "{permission}", "{model?:--model}", "--conversation", "{session_id}"],

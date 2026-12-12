@@ -9,7 +9,10 @@ micod 是 macOS 原生的多 Agent 协作工具，主要做两件事：
 
 ## 状态
 
-M0 可行性验证完成：`micod mcp`（`delegate` / `wait`）、`micod run-task` 和 Claude Code、Codex、OpenCode 的无头调用已跑通，实测记录见 [开源参考 §4](Docs/OPEN_SOURCE_REFERENCES.md)。产品范围和阶段验收见 [主计划](Docs/PLAN.md)。
+- M0 可行性验证完成：`micod mcp`（`delegate` / `wait`）、`micod run-task` 和 Claude Code、Codex、OpenCode 的无头调用已跑通，实测记录见 [开源参考 §4](Docs/OPEN_SOURCE_REFERENCES.md)。
+- M1 会话归集完成：四家会话的索引、工作区归类、全文搜索、主窗口阅读和“在终端继续”。
+
+产品范围和阶段验收见 [主计划](Docs/PLAN.md)。
 
 ## 开发文档
 

@@ -66,6 +66,7 @@ private struct FixtureIndex {
     #expect(main.updatedAt == 1_797_044_105.0)
     #expect(main.parentSessionID == nil)
     let children = try library.childSessions(of: main.id)
+    #expect(try library.childSessionCounts()[main.id] == 1)
     #expect(children.map(\.nativeID) == ["56d43690-efe6-46b0-8be4-81fc3cfd9a9b/a5c1e0f7b2d94e8a1"])
     let child = try #require(children.first)
     #expect(child.title == "统计 Python 文件")

@@ -8,6 +8,7 @@ let package = Package(
     products: [
         .library(name: "MicodCore", targets: ["MicodCore"]),
         .executable(name: "micod", targets: ["MicodCLI"]),
+        .executable(name: "MicodApp", targets: ["MicodApp"]),
     ],
     dependencies: [
         .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "0.12.1"),
@@ -27,6 +28,7 @@ let package = Package(
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),
+        .executableTarget(name: "MicodApp", dependencies: ["MicodCore"]),
         .testTarget(name: "MicodCoreTests", dependencies: ["MicodCore"], resources: [.copy("Fixtures")]),
     ]
 )
