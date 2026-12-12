@@ -15,6 +15,18 @@ final class AppModel {
         case general, agents, collaboration, workspaces, index
     }
 
+    struct SidebarChain: Equatable, Identifiable {
+        let id: String
+        let title: String
+        let status: ChainStatus
+
+        init(_ chain: ChainSummary) {
+            id = chain.id
+            title = chain.title
+            status = chain.status
+        }
+    }
+
     struct Jump: Equatable {
         let sessionID: String
         let seq: Int
@@ -29,7 +41,7 @@ final class AppModel {
     private(set) var activeChains: [ActiveChain] = []
     private(set) var activityError: String?
     private(set) var workspaces: [Workspace] = []
-    private(set) var recentChains: [String?: [ChainSummary]] = [:]
+    private(set) var recentChains: [String?: [SidebarChain]] = [:]
     private(set) var chain: ChainDetail?
     private(set) var selectedNodeID: String?
     private(set) var selectedRoundID: String?
@@ -366,7 +378,8 @@ final class AppModel {
                 guard !Task.isCancelled else { return }
                 self.statuses = Dictionary(uniqueKeysWithValues: statuses.map { ($0.agent, $0) })
                 installedAgents = installed
-                recentChains = Dictionary(grouping: chains, by: \.workspaceID).mapValues { Array($0.prefix(20)) }
+                let recent = Dictionary(grouping: chains, by: \.workspaceID).mapValues { $0.prefix(20).map(SidebarChain.init) }
+                if recentChains != recent { recentChains = recent }
                 applyWorkspaces(workspaces)
                 loadChain()
                 loadList(showProgress: false)
@@ -403,7 +416,12 @@ final class AppModel {
     }
 
     private func applyWorkspaces(_ workspaces: [Workspace]) {
-        self.workspaces = workspaces
+        if !self.workspaces.elementsEqual(workspaces, by: {
+            $0.id == $1.id && $0.name == $1.name && $0.roots == $1.roots
+                && $0.gitRemotes == $1.gitRemotes && $0.createdAt == $1.createdAt
+        }) {
+            self.workspaces = workspaces
+        }
         if scope == nil {
             scope = UserDefaults.standard.string(forKey: "selectedChain").map { .chain($0) } ?? savedSessionScope
         } else if case let .workspace(id) = scope, !workspaces.contains(where: { $0.id == id }) {

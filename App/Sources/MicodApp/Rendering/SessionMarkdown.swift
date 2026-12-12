@@ -11,17 +11,44 @@ struct SessionMarkdown: View {
 
     var body: some View {
         let segments = MarkdownDocumentBuilder.segments(from: content, colorScheme: colorScheme)
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 11) {
             ForEach(segments.indices, id: \.self) { index in
                 switch segments[index] {
                 case let .prose(attributed):
                     NativeSelectableText(attributedText: attributed)
                 case let .codeBlock(blockLanguage, code):
                     markdownCodeBlock(code: code, language: blockLanguage)
+                case let .table(rows):
+                    markdownTable(rows)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func markdownTable(_ rows: [[NSAttributedString]]) -> some View {
+        let widths = (rows.first?.indices ?? 0..<0).map { column in
+            min(260, max(44, ceil(rows.map { $0[column].size().width }.max() ?? 0)))
+        }
+        return ScrollView(.horizontal) {
+            Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 8) {
+                ForEach(rows.indices, id: \.self) { index in
+                    if index > 0 {
+                        Divider().gridCellUnsizedAxes(.horizontal)
+                    }
+                    GridRow(alignment: .top) {
+                        ForEach(widths.indices, id: \.self) { column in
+                            NativeSelectableText(attributedText: rows[index][column])
+                                .frame(width: widths[column], alignment: .leading)
+                        }
+                    }
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(10)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background(.quaternary.opacity(0.28), in: .rect(cornerRadius: 8))
     }
 
     private func markdownCodeBlock(code: String, language blockLanguage: String?) -> some View {
@@ -119,6 +146,7 @@ private enum MarkdownDocumentBuilder {
     enum Segment {
         case prose(NSAttributedString)
         case codeBlock(language: String?, code: String)
+        case table([[NSAttributedString]])
     }
 
     private final class Document {
@@ -140,8 +168,13 @@ private enum MarkdownDocumentBuilder {
         let listOrdered: Bool
         let listDepth: Int
         let isBlockQuote: Bool
-        let isTableHeader: Bool
         let text: NSMutableAttributedString
+    }
+
+    private struct TableBlock {
+        let id: Int
+        var rowID: Int?
+        var rows: [[NSMutableAttributedString]] = []
     }
 
     static func segments(from markdown: String, colorScheme: ColorScheme) -> [Segment] {
@@ -165,8 +198,7 @@ private enum MarkdownDocumentBuilder {
         var result: [Segment] = []
         var proseBlocks: [ProseBlock] = []
         var currentBlockID: Int?
-        var currentTableRowID: Int?
-        var currentTableCellID: Int?
+        var activeTable: TableBlock?
         var activeCode: (id: Int, language: String?, text: String)?
         func flushProse() {
             guard !proseBlocks.isEmpty else { return }
@@ -176,8 +208,6 @@ private enum MarkdownDocumentBuilder {
             }
             proseBlocks.removeAll()
             currentBlockID = nil
-            currentTableRowID = nil
-            currentTableCellID = nil
         }
 
         func flushCode() {
@@ -185,6 +215,12 @@ private enum MarkdownDocumentBuilder {
             let trimmed = code.text.hasSuffix("\n") ? String(code.text.dropLast()) : code.text
             result.append(.codeBlock(language: code.language, code: trimmed))
             activeCode = nil
+        }
+
+        func flushTable() {
+            guard let table = activeTable else { return }
+            result.append(.table(table.rows))
+            activeTable = nil
         }
 
         for run in parsed.runs {
@@ -196,6 +232,7 @@ private enum MarkdownDocumentBuilder {
                 return false
             }) {
                 flushProse()
+                flushTable()
                 let languageHint: String?
                 if case let .codeBlock(hint) = codeComponent.kind { languageHint = hint } else { languageHint = nil }
                 if var active = activeCode, active.id == codeComponent.identity {
@@ -216,36 +253,31 @@ private enum MarkdownDocumentBuilder {
                 default: return false
                 }
             }
-            if let tableRow {
+            if let tableRow, let table = components.first(where: {
+                if case .table = $0.kind { return true }
+                return false
+            }), case let .table(columns) = table.kind,
+               let cell = components.first(where: {
+                   if case .tableCell = $0.kind { return true }
+                   return false
+               }), case let .tableCell(column) = cell.kind, columns.indices.contains(column) {
+                flushProse()
+                if activeTable?.id != table.identity {
+                    flushTable()
+                    activeTable = TableBlock(id: table.identity)
+                }
                 let isHeader: Bool
                 if case .tableHeaderRow = tableRow.kind { isHeader = true } else { isHeader = false }
-                let cellID = components.first(where: {
-                    if case .tableCell = $0.kind { return true }
-                    return false
-                })?.identity
-                if currentTableRowID != tableRow.identity {
-                    proseBlocks.append(ProseBlock(
-                        leafKind: tableRow.kind, listItemOrdinal: nil, listOrdered: false, listDepth: 0,
-                        isBlockQuote: false, isTableHeader: isHeader, text: NSMutableAttributedString()
-                    ))
-                    currentTableRowID = tableRow.identity
-                    currentTableCellID = cellID
-                    currentBlockID = nil
-                } else if cellID != currentTableCellID {
-                    proseBlocks[proseBlocks.count - 1].text.append(NSAttributedString(
-                        string: "  |  ",
-                        attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.tertiaryLabelColor]
-                    ))
-                    currentTableCellID = cellID
+                if activeTable?.rowID != tableRow.identity {
+                    activeTable?.rows.append(columns.map { _ in NSMutableAttributedString() })
+                    activeTable?.rowID = tableRow.identity
                 }
-                proseBlocks[proseBlocks.count - 1].text.append(
+                activeTable?.rows.last?[column].append(
                     styledRun(text, run: run, headerLevel: nil, isBlockQuote: false, isTableHeader: isHeader, dark: dark)
                 )
                 continue
             }
-
-            currentTableRowID = nil
-            currentTableCellID = nil
+            flushTable()
 
             let leaf = components.first
             let blockID = leaf?.identity ?? -1
@@ -289,7 +321,6 @@ private enum MarkdownDocumentBuilder {
                     listOrdered: isOrdered,
                     listDepth: max(0, listDepth - 1),
                     isBlockQuote: isBlockQuote,
-                    isTableHeader: false,
                     text: NSMutableAttributedString()
                 )
                 if let ordinal {
@@ -297,7 +328,7 @@ private enum MarkdownDocumentBuilder {
                     block.text.append(NSAttributedString(
                         string: marker,
                         attributes: [
-                            .font: NSFont.systemFont(ofSize: 13, weight: .regular),
+                            .font: NSFont.systemFont(ofSize: 14, weight: .regular),
                             .foregroundColor: NSColor.secondaryLabelColor
                         ]
                     ))
@@ -317,6 +348,7 @@ private enum MarkdownDocumentBuilder {
 
         flushCode()
         flushProse()
+        flushTable()
 
         if result.isEmpty {
             return [.prose(plainFallback(markdown))]
@@ -337,8 +369,8 @@ private enum MarkdownDocumentBuilder {
         let isBold = inline.contains(.stronglyEmphasized) || headerLevel != nil || isTableHeader
         let isItalic = inline.contains(.emphasized)
         let baseSize: CGFloat = {
-            guard let level = headerLevel else { return 13 }
-            return level <= 2 ? 14 : 13
+            guard let level = headerLevel else { return 14 }
+            return level <= 2 ? 16 : 14
         }()
 
         var font: NSFont
@@ -379,22 +411,22 @@ private enum MarkdownDocumentBuilder {
             style.lineBreakMode = .byWordWrapping
 
             if case .header = block.leafKind {
-                style.lineSpacing = 2.6
+                style.lineSpacing = 3.5
                 style.paragraphSpacingBefore = isFirst ? 0 : 8
                 style.paragraphSpacing = isLast ? 0 : 4
             } else if block.listItemOrdinal != nil {
-                style.lineSpacing = 3.0
+                style.lineSpacing = 4.0
                 style.paragraphSpacing = isLast ? 0 : 4
                 let baseIndent = CGFloat(block.listDepth) * 14
                 style.firstLineHeadIndent = 2 + baseIndent
                 style.headIndent = (block.listOrdered ? 20 : 14) + baseIndent
             } else if block.isBlockQuote {
-                style.lineSpacing = 3.0
+                style.lineSpacing = 4.0
                 style.paragraphSpacing = isLast ? 0 : 6
                 style.firstLineHeadIndent = 10
                 style.headIndent = 10
             } else {
-                style.lineSpacing = 3.2
+                style.lineSpacing = 4.5
                 style.paragraphSpacing = isLast ? 0 : 8
             }
 
@@ -408,10 +440,10 @@ private enum MarkdownDocumentBuilder {
 
     private static func plainFallback(_ text: String) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
-        style.lineSpacing = 3.2
+        style.lineSpacing = 4.5
         style.lineBreakMode = .byWordWrapping
         return NSAttributedString(string: text, attributes: [
-            .font: NSFont.systemFont(ofSize: 13),
+            .font: NSFont.systemFont(ofSize: 14),
             .foregroundColor: NSColor.labelColor,
             .paragraphStyle: style
         ])

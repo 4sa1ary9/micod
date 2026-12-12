@@ -6,7 +6,14 @@ struct MainWindow: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
     @FocusState private var searchFocused: Bool
-    @State private var expandedChains: Set<String?> = []
+    @State private var expandedWorkspaces = Set(UserDefaults.standard.stringArray(forKey: "expandedSidebarWorkspaces") ?? [])
+    @State private var showingMore: Set<String?> = []
+
+    private enum SidebarRow: Hashable {
+        case scope(AppModel.Scope)
+        case more(String?)
+        case suggestions
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -91,25 +98,14 @@ struct MainWindow: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 9)
 
-            List(selection: Binding(get: { model.scope }, set: model.selectScope)) {
+            List(selection: sidebarSelection) {
                 ForEach(model.workspaces) { workspace in
-                    Section {
-                        chainGroup(workspaceID: workspace.id)
-                        Label("全部会话", systemImage: "text.bubble")
-                            .tag(AppModel.Scope.workspace(workspace.id))
-                    } header: {
-                        Text(workspace.name).lineLimit(1).help(workspace.name)
-                    }
+                    workspaceRow(id: workspace.id, name: workspace.name, icon: "folder")
                 }
-                Section("未归类") {
-                    chainGroup(workspaceID: nil)
-                    Label("全部会话", systemImage: "tray")
-                        .tag(AppModel.Scope.unassigned)
-                }
+                workspaceRow(id: nil, name: "未归类", icon: "tray")
                 if model.workspaces.isEmpty {
-                    Button("从常用目录添加…") { model.showSuggestions = true }
-                        .buttonStyle(.link)
-                        .padding(.vertical, 4)
+                    Label("从常用目录添加…", systemImage: "folder.badge.plus")
+                        .tag(SidebarRow.suggestions)
                 }
             }
             .listStyle(.sidebar)
@@ -134,38 +130,65 @@ struct MainWindow: View {
             syncStatus.padding(.horizontal, 13).padding(.vertical, 9)
         }
         .onChange(of: model.searchFocusRequest) { _, _ in searchFocused = true }
-        .onChange(of: model.chain?.summary.id, initial: true) { _, _ in
-            if let chain = model.chain { expandedChains.insert(chain.summary.workspaceID) }
+        .onChange(of: model.scope) { _, scope in
+            // 从会话、菜单栏或通知跳到链路时，展开它所在的工作区。
+            guard case let .chain(id) = scope,
+                  let workspace = model.recentChains.first(where: { $0.value.contains { $0.id == id } })?.key
+            else { return }
+            setExpanded(workspace ?? "unassigned", true)
         }
     }
 
-    @ViewBuilder private func chainGroup(workspaceID: String?) -> some View {
-        let recent = model.recentChains[workspaceID] ?? []
-        let selected = model.chain?.summary
-        let chains = if let selected, selected.workspaceID == workspaceID,
-                        !recent.contains(where: { $0.id == selected.id }) {
-            Array(recent.prefix(19)) + [selected]
-        } else { recent }
-        if !chains.isEmpty {
+    private var sidebarSelection: Binding<SidebarRow?> {
+        Binding(get: { model.scope.map(SidebarRow.scope) }, set: { row in
+            switch row {
+            case let .scope(scope): model.selectScope(scope)
+            case let .more(id): showingMore.insert(id)
+            case .suggestions: model.showSuggestions = true
+            case nil: break
+            }
+        })
+    }
+
+    /// 工作区本身是一行：点它看全部会话；有链路时可以展开，链路缩进列在下面。
+    @ViewBuilder private func workspaceRow(id: String?, name: String, icon: String) -> some View {
+        let key = id ?? "unassigned"
+        let chains = model.recentChains[id] ?? []
+        let label = Label(name, systemImage: icon)
+            .lineLimit(1)
+            .help(name)
+            .tag(SidebarRow.scope(id.map(AppModel.Scope.workspace) ?? .unassigned))
+        if chains.isEmpty {
+            label
+        } else {
+            let more = showingMore.contains(id) || chains.dropFirst(8).contains { model.scope == .chain($0.id) }
             DisclosureGroup(isExpanded: Binding(
-                get: { expandedChains.contains(workspaceID) },
-                set: {
-                    if $0 { expandedChains.insert(workspaceID) }
-                    else { expandedChains.remove(workspaceID) }
-                }
+                get: { expandedWorkspaces.contains(key) },
+                set: { setExpanded(key, $0) }
             )) {
-                ForEach(chains) { chain in
+                ForEach(chains.prefix(more ? 20 : 8)) { chain in
                     HStack(spacing: 6) {
                         StatusGlyph(status: .chain(chain.status))
                         Text(chain.title).lineLimit(1)
                     }
                     .help(chain.title)
-                    .tag(AppModel.Scope.chain(chain.id))
+                    .tag(SidebarRow.scope(.chain(chain.id)))
+                }
+                if !more && chains.count > 8 {
+                    Label("显示更多（\(chains.count - 8)）", systemImage: "ellipsis")
+                        .foregroundStyle(.secondary)
+                        .tag(SidebarRow.more(id))
                 }
             } label: {
-                Label("链路", systemImage: "arrow.branch")
+                label
             }
         }
+    }
+
+    private func setExpanded(_ key: String, _ expanded: Bool) {
+        guard expandedWorkspaces.contains(key) != expanded else { return }
+        if expanded { expandedWorkspaces.insert(key) } else { expandedWorkspaces.remove(key) }
+        UserDefaults.standard.set(expandedWorkspaces.sorted(), forKey: "expandedSidebarWorkspaces")
     }
 
     private var syncStatus: some View {
