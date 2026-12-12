@@ -118,3 +118,23 @@ private func populateChains(_ store: TaskStore) throws {
     }
     #expect(try status() == .done)
 }
+
+@Test func sessionChainsFindRootsAndLatestChildRoundsByAgent() throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let store = try TaskStore(home: home.url)
+    try populateChains(store)
+    let library = try SessionLibrary(environment: home.environment)
+    let matches = try library.sessionChains(sessionIDs: [
+        "claude:root-session", "codex:codex-session", "opencode:open-session", "codex:peer-session",
+        "codex:root-session", "claude:codex-session", "codex:codex-session",
+    ])
+    #expect(matches.count == 4)
+    #expect(matches["claude:root-session"]?.chainID == "c")
+    #expect(matches["claude:root-session"]?.title == "主链路")
+    #expect(matches["claude:root-session"]?.taskID == nil)
+    #expect(matches["codex:codex-session"]?.taskID == "last")
+    #expect(matches["opencode:open-session"]?.taskID == "sibling")
+    #expect(matches["codex:peer-session"]?.chainID == "peer")
+    #expect(matches["codex:peer-session"]?.title == "并发链路")
+}

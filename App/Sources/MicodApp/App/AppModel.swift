@@ -32,12 +32,14 @@ final class AppModel {
     private(set) var recentChains: [String?: [ChainSummary]] = [:]
     private(set) var chain: ChainDetail?
     private(set) var selectedNodeID: String?
+    private(set) var selectedRoundID: String?
     private(set) var chainRevision = 0
     private(set) var isLoadingChain = false
     private(set) var statuses: [String: SessionIndexStatus] = [:]
     private(set) var installedAgents: Set<String> = []
     private(set) var sessions: [Session] = []
     private(set) var childCounts: [String: Int] = [:]
+    private(set) var sessionChains: [String: SessionChain] = [:]
     private(set) var hits: [SessionSearchHit] = []
     private(set) var reading: ReadingSession?
     private(set) var sessionID = UserDefaults.standard.string(forKey: "selectedSession")
@@ -55,6 +57,7 @@ final class AppModel {
     var settingsTab: SettingsTab = .general
     var searchFocusRequest = 0
     var errorMessage: String?
+    let notifications = AppNotifications()
 
     var isSearching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var showingChain: Bool {
@@ -75,6 +78,7 @@ final class AppModel {
     @ObservationIgnored private var listTask: Task<Void, Never>?
     @ObservationIgnored private var readingTask: Task<Void, Never>?
     @ObservationIgnored private var chainTask: Task<Void, Never>?
+    @ObservationIgnored private var requestedRoundID: String?
 
     deinit {
         if let notifyToken { notify_cancel(notifyToken) }
@@ -146,7 +150,8 @@ final class AppModel {
         scope = selection
         chainTask?.cancel()
         chain = nil
-        selectedNodeID = nil
+        selectNode(nil)
+        requestedRoundID = nil
         switch selection {
         case let .workspace(id): UserDefaults.standard.set(id, forKey: "selectedWorkspace")
         case .unassigned: UserDefaults.standard.set("", forKey: "selectedWorkspace")
@@ -208,8 +213,26 @@ final class AppModel {
         loadReading()
     }
 
-    func selectNode(_ id: String?) {
+    func selectNode(_ id: String?, roundID: String? = nil) {
         selectedNodeID = id
+        selectedRoundID = roundID
+    }
+
+    func openChain(id: String, taskID: String? = nil) {
+        if isSearching { setQuery("") }
+        selectScope(.chain(id))
+        if let chain, chain.summary.id == id {
+            selectTask(taskID, in: chain)
+        } else {
+            requestedRoundID = taskID
+        }
+    }
+
+    private func selectTask(_ taskID: String?, in chain: ChainDetail) {
+        let node = taskID.flatMap { id in
+            chain.nodes.first { $0.rounds.contains { $0.id == id } }
+        }
+        selectNode(node?.id, roundID: node == nil ? nil : taskID)
     }
 
     func chainConversation(id: String) async throws -> ReadingSession? {
@@ -363,12 +386,16 @@ final class AppModel {
             do {
                 let reader = try await reviewDelegation()
                 async let pending = reader.pendingPlans()
-                let chains = try await Task.detached(priority: .userInitiated) { try library.activeChains() }.value
+                let (chains, taskActivity) = try await Task.detached(priority: .userInitiated) {
+                    (try library.activeChains(), try library.chainTaskActivity())
+                }.value
                 let plans = try await pending
                 guard !Task.isCancelled else { return }
                 activeChains = chains
                 pendingPlans = plans
                 activityError = nil
+                notifications.update(plans: plans, taskActivity: taskActivity, library: library,
+                                     agentNames: agents.mapValues(\.name))
             } catch {
                 if !Task.isCancelled { activityError = error.localizedDescription }
             }
@@ -405,8 +432,11 @@ final class AppModel {
                     return
                 }
                 chain = detail
-                if let selectedNodeID, !detail.nodes.contains(where: { $0.id == selectedNodeID }) {
-                    self.selectedNodeID = nil
+                if let requestedRoundID {
+                    selectTask(requestedRoundID, in: detail)
+                    self.requestedRoundID = nil
+                } else if let selectedNodeID, !detail.nodes.contains(where: { $0.id == selectedNodeID }) {
+                    selectNode(nil)
                 }
                 chainRevision += 1
             } catch {
@@ -430,17 +460,22 @@ final class AppModel {
                 if debounce { try await Task.sleep(for: .milliseconds(200)) }
                 guard !Task.isCancelled else { return }
                 if query.isEmpty {
-                    let (sessions, counts) = try await Task.detached(priority: .userInitiated) {
-                        (try library.sessions(workspaceID: workspaceID, agent: agent, unassignedOnly: scope == .unassigned),
-                         try library.childSessionCounts())
+                    let (sessions, counts, links) = try await Task.detached(priority: .userInitiated) {
+                        let sessions = try library.sessions(workspaceID: workspaceID, agent: agent, unassignedOnly: scope == .unassigned)
+                        return (sessions, try library.childSessionCounts(), try library.sessionChains(sessionIDs: sessions.map(\.id)))
                     }.value
                     guard !Task.isCancelled else { return }
                     self.sessions = sessions
                     childCounts = counts
+                    sessionChains = links
                 } else {
-                    let hits = try await Task.detached(priority: .userInitiated) { try library.search(query, agent: agent) }.value
+                    let (hits, links) = try await Task.detached(priority: .userInitiated) {
+                        let hits = try library.search(query, agent: agent)
+                        return (hits, try library.sessionChains(sessionIDs: hits.map(\.sessionID)))
+                    }.value
                     guard !Task.isCancelled else { return }
                     self.hits = hits
+                    sessionChains = links
                 }
                 isLoadingList = false
             } catch {

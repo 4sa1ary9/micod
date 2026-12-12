@@ -6,6 +6,7 @@ struct ReadingSession: Sendable {
     let session: Session
     let parent: Session?
     let children: [Session]
+    let chain: SessionChain?
     let blocks: [TranscriptBlock]
     /// 隐藏思考过程时使用：去掉思考消息后再分组，被思考隔开的工具调用合并成一组。
     let compactBlocks: [TranscriptBlock]
@@ -15,7 +16,8 @@ struct ReadingSession: Sendable {
         let parent = try session.parentSessionID.flatMap { try library.session(id: $0) }
         let children = try library.childSessions(of: id)
         let messages = try library.messages(sessionID: id)
-        return Self(session: session, parent: parent, children: children,
+        let chain = try library.sessionChains(sessionIDs: [id])[id]
+        return Self(session: session, parent: parent, children: children, chain: chain,
                     blocks: TranscriptBlock.group(messages),
                     compactBlocks: TranscriptBlock.group(messages.filter { $0.kind != .thinking }))
     }
@@ -253,6 +255,18 @@ struct SessionReader: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
+
+            if let chain = reading.chain {
+                Button {
+                    model.openChain(id: chain.chainID, taskID: chain.taskID)
+                } label: {
+                    Label("所属链路：\(chain.title)", systemImage: "arrow.branch")
+                        .lineLimit(1)
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+                .help(chain.title)
+            }
 
             HStack(spacing: 8) {
                 if let agent = model.agents[session.agent], !agent.terminalResume.isEmpty,

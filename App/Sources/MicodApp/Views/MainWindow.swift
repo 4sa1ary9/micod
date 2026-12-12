@@ -140,7 +140,13 @@ struct MainWindow: View {
     }
 
     @ViewBuilder private func chainGroup(workspaceID: String?) -> some View {
-        if let chains = model.recentChains[workspaceID], !chains.isEmpty {
+        let recent = model.recentChains[workspaceID] ?? []
+        let selected = model.chain?.summary
+        let chains = if let selected, selected.workspaceID == workspaceID,
+                        !recent.contains(where: { $0.id == selected.id }) {
+            Array(recent.prefix(19)) + [selected]
+        } else { recent }
+        if !chains.isEmpty {
             DisclosureGroup(isExpanded: Binding(
                 get: { expandedChains.contains(workspaceID) },
                 set: {
@@ -212,7 +218,11 @@ struct MainWindow: View {
                 ForEach(model.sessions) { session in
                     HStack(spacing: 8) {
                         AgentBadge(agent: session.agent, model: model)
-                        Text(session.title).lineLimit(1).layoutPriority(1)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(session.title).lineLimit(1)
+                            sessionChainLabel(session.id)
+                        }
+                        .layoutPriority(1)
                         Spacer(minLength: 0)
                         RelativeTime(value: session.updatedAt).layoutPriority(1)
                         if let count = model.childCounts[session.id] {
@@ -248,9 +258,20 @@ struct MainWindow: View {
                 Text(highlightedSnippet(hit.snippet))
                     .font(.caption)
                     .lineLimit(2)
+                sessionChainLabel(hit.sessionID)
             }
         }
         .padding(.vertical, 4)
+    }
+
+    @ViewBuilder private func sessionChainLabel(_ sessionID: String) -> some View {
+        if let chain = model.sessionChains[sessionID] {
+            Label(chain.title, systemImage: "arrow.branch")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .help(chain.title)
+        }
     }
 
     private var agentFilter: some ToolbarContent {
@@ -308,7 +329,7 @@ struct AgentBadge: View {
     var body: some View {
         let fallback = AgentDefinition.defaultAppearance(for: agent)
         let definition = model.agents[agent]
-        let tint = color(definition?.color) ?? color(fallback.color) ?? .secondary
+        let tint = Self.tint(for: agent, model: model)
         Image(systemName: definition?.icon ?? fallback.icon)
             .font(.system(size: size * 0.52, weight: .semibold))
             .foregroundStyle(tint)
@@ -317,7 +338,11 @@ struct AgentBadge: View {
             .accessibilityLabel(model.agentName(agent))
     }
 
-    private func color(_ hex: String?) -> Color? {
+    static func tint(for agent: String, model: AppModel) -> Color {
+        color(model.agents[agent]?.color) ?? color(AgentDefinition.defaultAppearance(for: agent).color) ?? .secondary
+    }
+
+    private static func color(_ hex: String?) -> Color? {
         guard let hex, hex.count == 7, hex.hasPrefix("#"), let rgb = UInt32(hex.dropFirst(), radix: 16) else { return nil }
         return Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
     }

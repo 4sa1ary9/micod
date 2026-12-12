@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UserNotifications
 
 @main
 struct MicodApp: App {
@@ -11,7 +12,7 @@ struct MicodApp: App {
         Window("micod", id: "main") {
             MainWindow(model: model)
                 .frame(minWidth: 900, minHeight: 560)
-                .background(AppWindow(delegate: delegate, isMain: true))
+                .background(AppWindow(delegate: delegate, model: model))
                 .task { model.start() }
         }
         .defaultSize(width: 1180, height: 750)
@@ -61,10 +62,16 @@ struct MicodApp: App {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     weak var mainWindow: NSWindow?
     var reopenWindow: (() -> Void)?
+    private var notificationHandler: ((NotificationRoute) -> Void)?
+    private var pendingRoute: NotificationRoute?
     private let windows = NSHashTable<NSWindow>.weakObjects()
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        AppNotifications.center?.delegate = self
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NotificationCenter.default.addObserver(self, selector: #selector(windowChanged(_:)),
@@ -76,6 +83,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static func activate() {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
+    }
+
+    func installNotificationHandler(_ handler: @escaping (NotificationRoute) -> Void) {
+        notificationHandler = handler
+        if let route = pendingRoute {
+            pendingRoute = nil
+            Task { handler(route) }
+        }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        .banner
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
+    ) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              let route = NotificationRoute(userInfo: response.notification.request.content.userInfo) else { return }
+        await MainActor.run {
+            if let notificationHandler { notificationHandler(route) }
+            else { pendingRoute = route }
+        }
     }
 
     func track(_ window: NSWindow, isMain: Bool) {
@@ -111,17 +143,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 private struct AppWindow: NSViewRepresentable {
     let delegate: AppDelegate
-    var isMain = false
+    var model: AppModel? = nil
     @Environment(\.openWindow) private var openWindow
 
     func makeNSView(context: Context) -> WindowView {
-        if isMain {
+        if let model {
             let open = openWindow
             delegate.reopenWindow = { open(id: "main") }
+            delegate.installNotificationHandler { [weak model] route in
+                AppDelegate.activate()
+                switch route {
+                case let .plan(id):
+                    open(id: "plan", value: id)
+                case let .chain(id, taskID):
+                    model?.openChain(id: id, taskID: taskID)
+                    open(id: "main")
+                }
+            }
         }
         let view = WindowView()
         view.delegate = delegate
-        view.isMain = isMain
+        view.isMain = model != nil
         return view
     }
 

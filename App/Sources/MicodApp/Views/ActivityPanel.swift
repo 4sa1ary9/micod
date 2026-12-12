@@ -71,24 +71,33 @@ struct ActivityPanel: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(group.title).font(.caption).foregroundStyle(.secondary)
                             ForEach(group.chains) { chain in
-                                Button(action: showMain) {
-                                    VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Button {
+                                        showChain(chain.id)
+                                    } label: {
                                         Text(chain.title).font(.callout.weight(.medium)).lineLimit(1)
-                                        ForEach(tree(chain.tasks)) { row in
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .help(chain.title)
+                                    ForEach(tree(chain.tasks)) { row in
+                                        Button {
+                                            showChain(chain.id, taskID: row.task.id)
+                                        } label: {
                                             HStack(spacing: 6) {
                                                 AgentBadge(agent: row.task.agent, model: model, size: 17)
                                                 Text(row.task.title).lineLimit(1)
                                                 Spacer(minLength: 0)
                                                 StatusGlyph(status: .task(row.task.status))
                                             }
-                                            .padding(.leading, CGFloat(row.depth) * 13)
+                                            .contentShape(Rectangle())
                                         }
+                                        .padding(.leading, CGFloat(row.depth) * 13)
+                                        .help(row.task.title)
                                     }
-                                    .padding(6)
-                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .help(chain.title)
+                                .padding(6)
                             }
                         }
                     }
@@ -123,6 +132,11 @@ struct ActivityPanel: View {
     private func showMain() {
         AppDelegate.activate()
         openWindow(id: "main")
+    }
+
+    private func showChain(_ chainID: String, taskID: String? = nil) {
+        model.openChain(id: chainID, taskID: taskID)
+        showMain()
     }
 
     private struct WorkspaceGroup: Identifiable {
@@ -180,24 +194,24 @@ struct StatusGlyph: View {
             case .canceled: .task(.canceled)
             }
         }
+
+        var appearance: (symbol: String, color: Color, name: String, pulses: Bool) {
+            switch self {
+            case .pendingPlan: ("circle", .orange, "待确认", false)
+            case .idle: ("minus", .secondary, "未开始", false)
+            case .task(.queued): ("clock", .secondary, "排队中", false)
+            case .task(.running): ("circle.fill", .blue, "运行中", true)
+            case .task(.done): ("checkmark", .green, "已完成", false)
+            case .task(.failed): ("exclamationmark", .red, "失败", false)
+            case .task(.canceled): ("line.diagonal", .secondary, "已取消", false)
+            }
+        }
     }
     let status: Status
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var appearance: (symbol: String, color: Color, name: String, pulses: Bool) {
-        switch status {
-        case .pendingPlan: ("circle", .orange, "待确认", false)
-        case .idle: ("minus", .secondary, "未开始", false)
-        case .task(.queued): ("clock", .secondary, "排队中", false)
-        case .task(.running): ("circle.fill", .blue, "运行中", true)
-        case .task(.done): ("checkmark", .green, "已完成", false)
-        case .task(.failed): ("exclamationmark", .red, "失败", false)
-        case .task(.canceled): ("line.diagonal", .secondary, "已取消", false)
-        }
-    }
-
     var body: some View {
-        let style = appearance
+        let style = status.appearance
         Image(systemName: style.symbol)
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(style.color)

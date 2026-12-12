@@ -26,13 +26,12 @@ private struct NodeInspector: View {
     private enum Tab: Hashable { case task, result, conversation }
 
     @State private var tab = Tab.task
-    @State private var pinnedRoundID: String?
     @State private var cancelTarget: TaskRecord?
     @State private var canceling = false
     @State private var error: String?
 
     private var latest: TaskRecord { node.rounds[node.rounds.count - 1] }
-    private var round: TaskRecord { node.rounds.first { $0.id == pinnedRoundID } ?? latest }
+    private var round: TaskRecord { node.rounds.first { $0.id == model.selectedRoundID } ?? latest }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -88,7 +87,7 @@ private struct NodeInspector: View {
             if node.rounds.count > 1 {
                 Picker("轮次", selection: Binding(
                     get: { round.id },
-                    set: { pinnedRoundID = $0 }
+                    set: { model.selectNode(node.id, roundID: $0) }
                 )) {
                     ForEach(Array(node.rounds.enumerated()), id: \.element.id) { index, task in
                         Text("第 \(index + 1) 轮").tag(task.id)

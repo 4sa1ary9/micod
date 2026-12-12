@@ -3,7 +3,9 @@ import ServiceManagement
 import SwiftUI
 
 struct GeneralSettings: View {
+    let notifications: AppNotifications
     @AppStorage("showRunningTaskCount") private var showRunningTaskCount = true
+    @AppStorage(AppNotifications.preferenceKey) private var sendNotifications = true
     @State private var status = SMAppService.mainApp.status
     @State private var error: String?
 
@@ -21,11 +23,26 @@ struct GeneralSettings: View {
                     .foregroundStyle(.secondary)
             }
             Toggle("在菜单栏显示运行中的任务数", isOn: $showRunningTaskCount)
+            Toggle("发送通知", isOn: $sendNotifications)
+            if notifications.authorization == .denied {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("通知已在系统设置中关闭")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("打开通知设置…") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
         .onAppear { status = SMAppService.mainApp.status }
+        .task { await notifications.refreshAuthorization() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             status = SMAppService.mainApp.status
+            Task { await notifications.refreshAuthorization() }
         }
     }
 

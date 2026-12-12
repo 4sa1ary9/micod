@@ -1,3 +1,4 @@
+import Foundation
 import GRDB
 
 public struct ActiveTask: Identifiable, Sendable {
@@ -47,6 +48,37 @@ extension SessionLibrary {
                 chains[chains.count - 1].tasks.append(task)
             }
             return chains
+        }
+    }
+}
+
+public struct ChainTaskActivity: Sendable {
+    public let chainID: String
+    public let title: String
+    public let activeCount: Int
+    public let completedCount: Int
+    public let canceledCount: Int
+    public let failedTaskIDs: [String]
+}
+
+extension SessionLibrary {
+    public func chainTaskActivity() throws -> [ChainTaskActivity] {
+        try store.pool.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT c.id, c.title,
+                       count(*) FILTER (WHERE t.status IN ('queued', 'running')) AS active_count,
+                       count(*) FILTER (WHERE t.status = 'done') AS completed_count,
+                       count(*) FILTER (WHERE t.status = 'canceled') AS canceled_count,
+                       json_group_array(t.id) FILTER (WHERE t.status = 'failed') AS failed_ids
+                FROM chain c JOIN task t ON t.chain_id = c.id
+                GROUP BY c.id
+                """)
+            return try rows.map { row in
+                let ids: String = row["failed_ids"]
+                return ChainTaskActivity(chainID: row["id"], title: row["title"], activeCount: row["active_count"],
+                                         completedCount: row["completed_count"], canceledCount: row["canceled_count"],
+                                         failedTaskIDs: try JSONDecoder().decode([String].self, from: Data(ids.utf8)))
+            }
         }
     }
 }

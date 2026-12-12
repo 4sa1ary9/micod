@@ -24,7 +24,7 @@ struct ChainView: View {
             case .tree:
                 CallTree(model: model, chain: chain)
             case .timeline:
-                ContentUnavailableView("泳道图在下一版提供", systemImage: "chart.bar.xaxis")
+                Swimlane(model: model, chain: chain)
             }
         }
         .navigationTitle("链路")
@@ -113,7 +113,6 @@ private struct CallTree: View {
     let model: AppModel
     let chain: ChainDetail
     @State private var zoom: CGFloat = 1
-    @GestureState private var magnification: CGFloat = 1
 
     private let nodeWidth: CGFloat = 200
     private let nodeHeight: CGFloat = 78
@@ -123,38 +122,12 @@ private struct CallTree: View {
 
     var body: some View {
         let layout = layout
-        let scale = bounded(zoom * magnification)
-        GeometryReader { viewport in
-            ScrollView([.horizontal, .vertical]) {
-                canvas(layout)
-                    .frame(width: layout.size.width, height: layout.size.height)
-                    .scaleEffect(scale, anchor: .topLeading)
-                    .frame(width: layout.size.width * scale, height: layout.size.height * scale, alignment: .topLeading)
-                    .frame(minWidth: viewport.size.width, minHeight: viewport.size.height, alignment: .topLeading)
-            }
-            .simultaneousGesture(
-                MagnifyGesture()
-                    .updating($magnification) { value, state, _ in state = value.magnification }
-                    .onEnded { zoom = bounded(zoom * $0.magnification) }
-            )
-            .toolbar {
-                ToolbarItemGroup {
-                    Button {
-                        zoom = bounded(min(viewport.size.width / layout.size.width, viewport.size.height / layout.size.height))
-                    } label: {
-                        Label("适合窗口", systemImage: "arrow.up.left.and.arrow.down.right")
-                    }
-                    .help("适合窗口")
-                    Button {
-                        zoom = 1
-                    } label: {
-                        Label("实际大小", systemImage: "1.magnifyingglass")
-                    }
-                    .help("实际大小")
-                }
-            }
+        ChainCanvas(size: layout.size, zoom: $zoom) { scale in
+            canvas(layout)
+                .frame(width: layout.size.width, height: layout.size.height)
+                .scaleEffect(scale, anchor: .topLeading)
+                .frame(width: layout.size.width * scale, height: layout.size.height * scale, alignment: .topLeading)
         }
-        .background(Color(nsColor: .controlBackgroundColor))
     }
 
     private struct Layout {
@@ -294,7 +267,52 @@ private struct CallTree: View {
             .accessibilityLabel("计划节点，\(node.title)，\(model.agentName(node.agent))")
     }
 
-    private func bounded(_ scale: CGFloat) -> CGFloat { max(0.5, min(2, scale)) }
+}
+
+struct ChainCanvas<Content: View>: View {
+    let size: CGSize
+    @Binding var zoom: CGFloat
+    var fixedWidth: CGFloat? = nil
+    @ViewBuilder let content: (CGFloat) -> Content
+    @GestureState private var magnification: CGFloat = 1
+
+    var body: some View {
+        GeometryReader { viewport in
+            let fit = if let fixedWidth {
+                max(1, viewport.size.width - fixedWidth) / max(1, size.width - fixedWidth)
+            } else {
+                min(viewport.size.width / size.width, viewport.size.height / size.height)
+            }
+            let minimum = fixedWidth == nil ? 0.5 : min(0.5, fit)
+            let maximum: CGFloat = fixedWidth == nil ? 2 : 8
+            ScrollView([.horizontal, .vertical]) {
+                content(max(minimum, min(maximum, zoom * magnification)))
+                    .frame(minWidth: viewport.size.width, minHeight: viewport.size.height, alignment: .topLeading)
+            }
+            .simultaneousGesture(
+                MagnifyGesture()
+                    .updating($magnification) { value, state, _ in state = value.magnification }
+                    .onEnded { zoom = max(minimum, min(maximum, zoom * $0.magnification)) }
+            )
+            .toolbar {
+                ToolbarItemGroup {
+                    Button {
+                        zoom = max(minimum, min(maximum, fit))
+                    } label: {
+                        Label("适合窗口", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                    .help("适合窗口")
+                    Button {
+                        zoom = 1
+                    } label: {
+                        Label("实际大小", systemImage: "1.magnifyingglass")
+                    }
+                    .help("实际大小")
+                }
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
 }
 
 extension ChainDetail {

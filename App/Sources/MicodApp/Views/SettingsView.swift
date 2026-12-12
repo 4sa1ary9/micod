@@ -7,7 +7,7 @@ struct SettingsView: View {
 
     var body: some View {
         TabView(selection: $model.settingsTab) {
-            GeneralSettings()
+            GeneralSettings(notifications: model.notifications)
                 .tabItem { Label("通用", systemImage: "gearshape") }
                 .tag(AppModel.SettingsTab.general)
             AgentSettings(model: model)
