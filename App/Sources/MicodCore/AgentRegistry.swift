@@ -200,7 +200,7 @@ public struct AgentRegistry: Sendable {
         "resume": ["exec", "resume", "{session_id}", "--json", "--skip-git-repo-check", "{permission}", "{model?:-m}", "-"],
         "permission": {"full": ["--dangerously-bypass-approvals-and-sandbox"], "auto": ["--approve-for-me"]},
         "terminal_resume": ["resume", "{session_id}"], "history": "codex",
-        "delete": ["delete", "{session_id}"]
+        "delete": ["delete", "--force", "{session_id}"]
       },
       {
         "id": "opencode", "name": "OpenCode", "executable": "opencode", "enabled": true,

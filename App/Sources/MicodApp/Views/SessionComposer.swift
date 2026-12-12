@@ -105,13 +105,18 @@ struct SessionComposer: View {
             HStack(spacing: 6) {
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
-                        picker("模型", values: agent?.models ?? [], selection: $draft.model)
-                        Picker("权限", selection: $draft.permission) {
-                            Text("完全放行").tag(PermissionMode.full)
-                            Text("Auto").tag(PermissionMode.auto)
+                        picker("模型", placeholder: "默认模型", values: agent?.models ?? [], selection: $draft.model)
+                        Menu(draft.permission == .full ? "完全放行" : "Auto") {
+                            Picker("权限", selection: $draft.permission) {
+                                Text("完全放行").tag(PermissionMode.full)
+                                Text("Auto").tag(PermissionMode.auto)
+                            }
+                            .pickerStyle(.inline)
                         }
+                        .menuStyle(.borderlessButton).fixedSize().help("权限")
                         if agent?.effort != nil {
-                            picker("思考强度", values: ["low", "medium", "high", session.agent == "codex" ? "xhigh" : "max"],
+                            picker("思考强度", placeholder: "默认强度",
+                                   values: ["low", "medium", "high", session.agent == "codex" ? "xhigh" : "max"],
                                    selection: $draft.effort)
                         }
                     }
@@ -129,7 +134,7 @@ struct SessionComposer: View {
             if !draft.text.isEmpty, let reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
         }
         .padding(12)
-        .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 15))
+        .background(.regularMaterial, in: .rect(cornerRadius: 15))
         .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(.quaternary) }
         .frame(maxWidth: 760)
         .padding(.horizontal, 16).padding(.bottom, 14)
@@ -142,12 +147,15 @@ struct SessionComposer: View {
         }
     }
 
-    private func picker(_ name: String, values: [String], selection: Binding<String?>) -> some View {
-        Picker(name, selection: selection) {
-            Text("默认").tag(nil as String?)
-            ForEach(values, id: \.self) { Text($0).tag(Optional($0)) }
+    private func picker(_ name: String, placeholder: String, values: [String], selection: Binding<String?>) -> some View {
+        Menu(selection.wrappedValue ?? placeholder) {
+            Picker(name, selection: selection) {
+                Text(placeholder).tag(nil as String?)
+                ForEach(values, id: \.self) { Text($0).tag(Optional($0)) }
+            }
+            .pickerStyle(.inline)
         }
-        .help(name)
+        .menuStyle(.borderlessButton).fixedSize().help(name)
     }
 }
 
