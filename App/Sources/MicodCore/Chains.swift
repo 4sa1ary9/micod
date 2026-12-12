@@ -1,0 +1,178 @@
+import Foundation
+import GRDB
+
+public enum ChainStatus: String, Sendable, DatabaseValueConvertible {
+    case running, queued, pending, failed, canceled, done, idle
+}
+
+public struct ChainSummary: Identifiable, Sendable {
+    public let id: String
+    public let title: String
+    public let workspaceID: String?
+    public let createdAt: Date
+    public let updatedAt: Date
+    public let status: ChainStatus
+    public let taskCount: Int
+
+    fileprivate init(_ row: Row) {
+        id = row["id"]
+        title = row["title"]
+        workspaceID = row["workspace_id"]
+        createdAt = row["created_at"]
+        updatedAt = row["updated_at"]
+        status = row["chain_status"]
+        taskCount = row["task_count"]
+    }
+}
+
+public struct ChainConcurrency: Identifiable, Sendable {
+    public let id: Int64
+    public let taskID: String
+    public let otherTaskID: String
+    public let cwd: String
+}
+
+public struct ChainNode: Identifiable, Sendable {
+    public enum Deviation: Equatable, Sendable {
+        case reassigned(plannedAgent: String?)
+        case offPlan
+    }
+
+    public let id: String
+    public let parentID: String?
+    public let agent: String
+    public let title: String
+    public let rounds: [TaskRecord]
+    public let deviation: Deviation?
+
+    public var status: TaskStatus { rounds[rounds.count - 1].status }
+}
+
+public struct ChainDetail: Sendable {
+    public let summary: ChainSummary
+    public let rootSessionID: String?
+    public let rootAgent: String?
+    public let cwd: String
+    public let tasks: [TaskRecord]
+    public let confirmedPlan: [PlanNode]
+    public let pendingPlanID: String?
+    public let concurrency: [ChainConcurrency]
+    public let nodes: [ChainNode]
+    public let placeholders: [PlanNode]
+    public let taskNodeTitles: [String: String]
+    public let logDirectory: URL
+}
+
+extension SessionLibrary {
+    public func chains(workspaceID: String? = nil, unassignedOnly: Bool = false) throws -> [ChainSummary] {
+        var sql = Self.chainSummariesSQL
+        var arguments = StatementArguments()
+        if unassignedOnly {
+            sql += " WHERE c.workspace_id IS NULL"
+        } else if let workspaceID {
+            sql += " WHERE c.workspace_id = ?"
+            arguments += [workspaceID]
+        }
+        return try store.pool.read {
+            try Row.fetchAll($0, sql: sql + " ORDER BY c.updated_at DESC, c.rowid DESC", arguments: arguments)
+                .map(ChainSummary.init)
+        }
+    }
+
+    public func chainDetail(id: String) throws -> ChainDetail? {
+        try store.pool.read { db in
+            guard let row = try Row.fetchOne(db, sql: Self.chainSummariesSQL + " WHERE c.id = ?", arguments: [id])
+            else { return nil }
+            let tasks = try Self.chainTasks(db, id: id)
+            let plan = try Self.confirmedPlan(db, id: id)
+            let nodes = Self.groupNodes(tasks: tasks, plan: plan)
+            let pending = try String.fetchOne(db, sql: """
+                SELECT id FROM plan WHERE chain_id = ? AND status = 'pending' ORDER BY version DESC LIMIT 1
+                """, arguments: [id])
+            let events = try Row.fetchAll(db, sql: """
+                SELECT e.id, current.id AS task_id, e.summary AS other_task_id, current.cwd,
+                       current.chain_id, other.chain_id AS other_chain_id
+                FROM event e JOIN task current ON current.id = e.task_id
+                LEFT JOIN task other ON other.id = e.summary
+                WHERE e.type = 'concurrent_cwd' AND (current.chain_id = ? OR other.chain_id = ?)
+                ORDER BY e.id
+                """, arguments: [id, id])
+            let concurrency = events.map {
+                ChainConcurrency(id: $0["id"], taskID: $0["task_id"], otherTaskID: $0["other_task_id"], cwd: $0["cwd"])
+            }
+            let related = Set(events.flatMap { row in
+                [row["chain_id"] as String?, row["other_chain_id"] as String?].compactMap { $0 }
+            }).subtracting([id])
+            var titles = Dictionary(uniqueKeysWithValues: nodes.flatMap { node in
+                node.rounds.map { ($0.id, node.title) }
+            })
+            for relatedID in related {
+                let peers = Self.groupNodes(tasks: try Self.chainTasks(db, id: relatedID),
+                                            plan: try Self.confirmedPlan(db, id: relatedID))
+                for node in peers {
+                    for round in node.rounds { titles[round.id] = node.title }
+                }
+            }
+            let usedKeys = Set(tasks.compactMap(\.planNode))
+            return ChainDetail(summary: ChainSummary(row), rootSessionID: row["root_session_id"],
+                               rootAgent: row["root_agent"], cwd: row["cwd"], tasks: tasks,
+                               confirmedPlan: plan, pendingPlanID: pending, concurrency: concurrency,
+                               nodes: nodes, placeholders: plan.filter { !usedKeys.contains($0.key) },
+                               taskNodeTitles: titles, logDirectory: store.home.appending(path: "logs"))
+        }
+    }
+
+    private static let chainSummariesSQL = """
+        WITH activity AS (
+            SELECT chain_id, count(*) AS task_count, max(status = 'running') AS running, max(status = 'queued') AS queued
+            FROM task GROUP BY chain_id
+        )
+        SELECT c.*, coalesce(a.task_count, 0) AS task_count,
+            CASE
+                WHEN a.running THEN 'running'
+                WHEN a.queued THEN 'queued'
+                WHEN EXISTS (SELECT 1 FROM plan WHERE chain_id = c.id AND status = 'pending') THEN 'pending'
+                ELSE coalesce((SELECT status FROM task WHERE chain_id = c.id AND status IN ('done', 'failed', 'canceled')
+                               ORDER BY ended_at DESC, rowid DESC LIMIT 1), 'idle')
+            END AS chain_status
+        FROM chain c LEFT JOIN activity a ON a.chain_id = c.id
+        """
+
+    private static func chainTasks(_ db: Database, id: String) throws -> [TaskRecord] {
+        try TaskRecord.fetchAll(db, sql: "SELECT * FROM task WHERE chain_id = ? ORDER BY rowid", arguments: [id])
+    }
+
+    private static func confirmedPlan(_ db: Database, id: String) throws -> [PlanNode] {
+        let json = try String.fetchOne(db, sql: """
+            SELECT nodes_json FROM plan WHERE chain_id = ? AND status = 'confirmed' ORDER BY version DESC LIMIT 1
+            """, arguments: [id])
+        return try json.map(PlanNode.decode) ?? []
+    }
+
+    private static func groupNodes(tasks: [TaskRecord], plan: [PlanNode]) -> [ChainNode] {
+        var heads: [String: String] = [:]
+        var rounds: [String: [TaskRecord]] = [:]
+        for task in tasks {
+            // A resumed task references an already inserted task in this chain.
+            let head = task.resumedFrom.flatMap { heads[$0] } ?? task.id
+            heads[task.id] = head
+            rounds[head, default: []].append(task)
+        }
+        let planned = Dictionary(plan.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        return tasks.compactMap { task in
+            guard let group = rounds[task.id] else { return nil }
+            let node = task.planNode.flatMap { planned[$0] }
+            let sentence = task.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                .prefix { !$0.isNewline && $0 != "。" && $0 != "." }.prefix(40)
+            let fallback = sentence.isEmpty ? "未命名任务" : String(sentence)
+            let title = node.flatMap { $0.title.isEmpty ? nil : $0.title } ?? fallback
+            let deviation: ChainNode.Deviation? = switch task.deviation {
+            case "reassigned": .reassigned(plannedAgent: node?.agent)
+            case "off_plan": .offPlan
+            default: nil
+            }
+            return ChainNode(id: task.id, parentID: task.parentTaskId.flatMap { heads[$0] }, agent: task.agent,
+                             title: title, rounds: group.sorted { $0.createdAt < $1.createdAt }, deviation: deviation)
+        }
+    }
+}

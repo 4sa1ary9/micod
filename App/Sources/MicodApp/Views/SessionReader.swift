@@ -94,6 +94,7 @@ struct ToolGroup: Sendable {
 struct SessionReader: View {
     let model: AppModel
     let reading: ReadingSession
+    var showsHeader = true
 
     @AppStorage("showThinking") private var showThinking = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -141,8 +142,10 @@ struct SessionReader: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 17) {
-                    header
-                    if !reading.children.isEmpty { children }
+                    if showsHeader {
+                        header
+                        if !reading.children.isEmpty { children }
+                    }
                     if reading.session.agent == "agy" {
                         Text("暂不支持读取 Antigravity 的会话正文")
                             .font(.callout)

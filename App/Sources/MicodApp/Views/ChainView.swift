@@ -1,0 +1,326 @@
+import AppKit
+import MicodCore
+import SwiftUI
+
+struct ChainView: View {
+    let model: AppModel
+    let chain: ChainDetail
+
+    private enum Presentation: Hashable { case tree, timeline }
+
+    @Environment(\.openWindow) private var openWindow
+    @State private var presentation = Presentation.tree
+
+    private var startedAt: Date? { chain.tasks.compactMap(\.startedAt).min() }
+    private var workspaceName: String {
+        model.workspaces.first { $0.id == chain.summary.workspaceID }?.name ?? "未归类"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            switch presentation {
+            case .tree:
+                CallTree(model: model, chain: chain)
+            case .timeline:
+                ContentUnavailableView("泳道图在下一版提供", systemImage: "chart.bar.xaxis")
+            }
+        }
+        .navigationTitle("链路")
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    title
+                    metadata
+                    Spacer(minLength: 0)
+                    viewPicker
+                }
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 12) {
+                        title
+                        Spacer(minLength: 0)
+                        viewPicker
+                    }
+                    metadata
+                }
+            }
+            if let id = chain.pendingPlanID {
+                HStack(spacing: 7) {
+                    StatusGlyph(status: .pendingPlan)
+                    Text("方案待确认").foregroundStyle(.orange)
+                    Spacer()
+                    Button("审核…") {
+                        AppDelegate.activate()
+                        openWindow(id: "plan", value: id)
+                    }
+                    .controlSize(.small)
+                }
+                .font(.callout)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+    }
+
+    private var title: some View {
+        Text(chain.summary.title)
+            .font(.headline)
+            .lineLimit(1)
+            .help(chain.summary.title)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var metadata: some View {
+        HStack(spacing: 12) {
+            Text(workspaceName).lineLimit(1).help(workspaceName)
+            Text("开始 \(chain.summary.createdAt.formatted(date: .abbreviated, time: .shortened))")
+                .lineLimit(1)
+            if chain.summary.status == .running {
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    elapsed(ending: context.date)
+                }
+            } else {
+                elapsed(ending: chain.tasks.compactMap(\.endedAt).max())
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    private var viewPicker: some View {
+        Picker("链路视图", selection: $presentation) {
+            Text("调用树").tag(Presentation.tree)
+            Text("泳道").tag(Presentation.timeline)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+    }
+
+    private func elapsed(ending end: Date?) -> Text {
+        guard let start = startedAt, let end else { return Text("耗时 —") }
+        let elapsed = Duration.seconds(max(0, end.timeIntervalSince(start)))
+            .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
+        return Text("耗时 \(elapsed)")
+    }
+}
+
+private struct CallTree: View {
+    let model: AppModel
+    let chain: ChainDetail
+    @State private var zoom: CGFloat = 1
+    @GestureState private var magnification: CGFloat = 1
+
+    private let nodeWidth: CGFloat = 200
+    private let nodeHeight: CGFloat = 78
+    private let columnWidth: CGFloat = 255
+    private let rowHeight: CGFloat = 94
+    private let margin: CGFloat = 16
+
+    var body: some View {
+        let layout = layout
+        let scale = bounded(zoom * magnification)
+        GeometryReader { viewport in
+            ScrollView([.horizontal, .vertical]) {
+                canvas(layout)
+                    .frame(width: layout.size.width, height: layout.size.height)
+                    .scaleEffect(scale, anchor: .topLeading)
+                    .frame(width: layout.size.width * scale, height: layout.size.height * scale, alignment: .topLeading)
+                    .frame(minWidth: viewport.size.width, minHeight: viewport.size.height, alignment: .topLeading)
+            }
+            .simultaneousGesture(
+                MagnifyGesture()
+                    .updating($magnification) { value, state, _ in state = value.magnification }
+                    .onEnded { zoom = bounded(zoom * $0.magnification) }
+            )
+            .toolbar {
+                ToolbarItemGroup {
+                    Button {
+                        zoom = bounded(min(viewport.size.width / layout.size.width, viewport.size.height / layout.size.height))
+                    } label: {
+                        Label("适合窗口", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                    .help("适合窗口")
+                    Button {
+                        zoom = 1
+                    } label: {
+                        Label("实际大小", systemImage: "1.magnifyingglass")
+                    }
+                    .help("实际大小")
+                }
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private struct Layout {
+        let root: CGPoint
+        let nodes: [String: CGPoint]
+        let placeholders: [String: CGPoint]
+        let size: CGSize
+    }
+
+    private var layout: Layout {
+        func center(column: Int, row: Int) -> CGPoint {
+            CGPoint(x: margin + CGFloat(column) * columnWidth + nodeWidth / 2,
+                    y: margin + CGFloat(row) * rowHeight + nodeHeight / 2)
+        }
+
+        var columns: [String: Int] = [:]
+        var nodes: [String: CGPoint] = [:]
+        var lastColumn = chain.placeholders.isEmpty ? 0 : 1
+        for (index, node) in chain.nodes.enumerated() {
+            let column = (node.parentID.flatMap { columns[$0] } ?? 0) + 1
+            columns[node.id] = column
+            nodes[node.id] = center(column: column, row: index + 1)
+            lastColumn = max(lastColumn, column)
+        }
+        let placeholders = Dictionary(uniqueKeysWithValues: chain.placeholders.enumerated().map {
+            ($1.key, center(column: 1, row: chain.nodes.count + $0 + 1))
+        })
+        return Layout(root: center(column: 0, row: 0), nodes: nodes, placeholders: placeholders,
+                      size: CGSize(width: margin * 2 + CGFloat(lastColumn) * columnWidth + nodeWidth,
+                                   height: margin * 2 + CGFloat(nodes.count + placeholders.count) * rowHeight + nodeHeight))
+    }
+
+    private func canvas(_ layout: Layout) -> some View {
+        ZStack(alignment: .topLeading) {
+            Canvas { context, _ in
+                for node in chain.nodes {
+                    guard let point = layout.nodes[node.id] else { continue }
+                    let parent = node.parentID.flatMap { layout.nodes[$0] } ?? layout.root
+                    let from = CGPoint(x: parent.x + nodeWidth / 2, y: parent.y)
+                    let to = CGPoint(x: point.x - nodeWidth / 2, y: point.y)
+                    let middle = (from.x + to.x) / 2
+                    let path = Path { path in
+                        path.move(to: from)
+                        path.addCurve(to: to, control1: CGPoint(x: middle, y: from.y),
+                                      control2: CGPoint(x: middle, y: to.y))
+                    }
+                    let color = node.status == .running ? Color.accentColor : Color(nsColor: .separatorColor)
+                    context.stroke(path, with: .color(color), lineWidth: 1.5)
+                }
+            }
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+
+            card(id: nil, agent: chain.rootAgent, title: "主会话", status: .chain(chain.summary.status))
+                .position(layout.root)
+            ForEach(chain.nodes) { node in
+                if let point = layout.nodes[node.id] {
+                    let deviation = chain.deviationDescription(for: node, model: model)
+                    let peers = chain.concurrentDescriptions(for: node)
+                    card(id: node.id, agent: node.agent, title: node.title, status: .task(node.status),
+                         rounds: node.rounds.count, deviation: deviation, peers: peers)
+                        .position(point)
+                }
+            }
+            ForEach(chain.placeholders, id: \.key) { node in
+                if let point = layout.placeholders[node.key] {
+                    placeholder(node).position(point)
+                }
+            }
+        }
+    }
+
+    private func card(
+        id: String?, agent: String?, title: String, status: StatusGlyph.Status,
+        rounds: Int = 0, deviation: String? = nil, peers: [String] = []
+    ) -> some View {
+        let selected = model.selectedNodeID == id
+        let shape = RoundedRectangle(cornerRadius: 8)
+        let border = selected ? Color.accentColor : Color(nsColor: .separatorColor)
+        let hints = ([title] + [deviation].compactMap { $0 } + peers).joined(separator: "\n")
+        return Button {
+            model.selectNode(id)
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 5) {
+                    if let agent {
+                        AgentLabel(agent: agent, model: model, size: 18)
+                            .font(.caption)
+                            .lineLimit(1)
+                    } else {
+                        Label("未知 Agent", systemImage: "circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    StatusGlyph(status: status)
+                    if !peers.isEmpty {
+                        Image(systemName: "square.stack")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel(peers.joined(separator: "；"))
+                    }
+                }
+                HStack(alignment: .bottom, spacing: 4) {
+                    Text(title).font(.callout.weight(.medium)).lineLimit(2)
+                    Spacer(minLength: 0)
+                    if rounds > 1 {
+                        Text("×\(rounds)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            .accessibilityLabel("\(rounds) 轮")
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(9)
+            .frame(width: nodeWidth, height: nodeHeight, alignment: .topLeading)
+            .contentShape(shape)
+            .background(Color(nsColor: .windowBackgroundColor), in: shape)
+            .overlay {
+                shape.strokeBorder(border, style: StrokeStyle(lineWidth: selected ? 2 : 1, dash: deviation == nil ? [] : [5, 3]))
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(hints)
+    }
+
+    private func placeholder(_ node: PlanNode) -> some View {
+        Text("\(node.title) · \(model.agentName(node.agent))")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
+            .padding(9)
+            .frame(width: nodeWidth, height: nodeHeight, alignment: .leading)
+            .overlay {
+                RoundedRectangle(cornerRadius: 8).strokeBorder(.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [5, 3]))
+            }
+            .accessibilityLabel("计划节点，\(node.title)，\(model.agentName(node.agent))")
+    }
+
+    private func bounded(_ scale: CGFloat) -> CGFloat { max(0.5, min(2, scale)) }
+}
+
+extension ChainDetail {
+    @MainActor
+    func deviationDescription(for node: ChainNode, model: AppModel) -> String? {
+        switch node.deviation {
+        case let .reassigned(plannedAgent):
+            plannedAgent.map { "已改派：方案为 \(model.agentName($0))" } ?? "已改派"
+        case .offPlan: "方案外调用"
+        case nil: nil
+        }
+    }
+
+    func concurrentDescriptions(for node: ChainNode) -> [String] {
+        let ids = Set(node.rounds.map(\.id))
+        var seen: Set<String> = []
+        return concurrency.compactMap { event in
+            let peer: String
+            if ids.contains(event.taskID) { peer = event.otherTaskID }
+            else if ids.contains(event.otherTaskID) { peer = event.taskID }
+            else { return nil }
+            if ids.contains(peer) { return nil }
+            let title = taskNodeTitles[peer] ?? peer
+            let directory = URL(fileURLWithPath: event.cwd, isDirectory: true).lastPathComponent
+            let text = "与 \(title) 同时在 \(directory) 中运行"
+            return seen.insert(text).inserted ? text : nil
+        }
+    }
+}

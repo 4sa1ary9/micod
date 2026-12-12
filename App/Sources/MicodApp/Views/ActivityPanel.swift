@@ -166,13 +166,28 @@ struct ActivityPanel: View {
 }
 
 struct StatusGlyph: View {
-    enum Status { case task(TaskStatus), pendingPlan }
+    enum Status {
+        case task(TaskStatus), pendingPlan, idle
+
+        static func chain(_ status: ChainStatus) -> Self {
+            switch status {
+            case .pending: .pendingPlan
+            case .idle: .idle
+            case .queued: .task(.queued)
+            case .running: .task(.running)
+            case .done: .task(.done)
+            case .failed: .task(.failed)
+            case .canceled: .task(.canceled)
+            }
+        }
+    }
     let status: Status
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var appearance: (symbol: String, color: Color, name: String, pulses: Bool) {
         switch status {
         case .pendingPlan: ("circle", .orange, "待确认", false)
+        case .idle: ("minus", .secondary, "未开始", false)
         case .task(.queued): ("clock", .secondary, "排队中", false)
         case .task(.running): ("circle.fill", .blue, "运行中", true)
         case .task(.done): ("checkmark", .green, "已完成", false)

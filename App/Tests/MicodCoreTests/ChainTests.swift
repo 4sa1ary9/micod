@@ -1,0 +1,120 @@
+import Foundation
+import GRDB
+import Testing
+@testable import MicodCore
+
+private func populateChains(_ store: TaskStore) throws {
+    let confirmed = try PlanNode.encode([
+        PlanNode(key: "build", title: "实现组件", agent: "claude", brief: "实现"),
+        PlanNode(key: "review", title: "独立审核", agent: "opencode", brief: "核对"),
+    ])
+    try store.pool.write { db in
+        try db.execute(sql: """
+            INSERT INTO workspace (id, name, roots_json, git_remotes_json, created_at)
+            VALUES ('w', '项目', '["/fixture/project"]', '[]', 0);
+            INSERT INTO chain (id, workspace_id, title, root_session_id, root_agent, cwd, created_at, updated_at)
+            VALUES ('c', 'w', '主链路', 'root-session', 'claude', '/fixture/project', '1970-01-01 00:00:01', '1970-01-01 00:00:09'),
+                   ('peer', NULL, '并发链路', NULL, 'codex', '/fixture/project', '1970-01-01 00:00:01', '1970-01-01 00:00:10'),
+                   ('empty', NULL, '尚未开始', NULL, NULL, '/fixture/project', '1970-01-01 00:00:01', '1970-01-01 00:00:01');
+            INSERT INTO plan (id, chain_id, version, title, mode, status, goal, nodes_json)
+            VALUES ('old', 'c', 1, '旧版', 'review', 'confirmed', '完成', '[]'),
+                   ('current', 'c', 2, '当前方案', 'review', 'confirmed', '完成', ?),
+                   ('pending', 'c', 3, '待审方案', 'review', 'pending', '完成', '[]');
+            INSERT INTO task (id, chain_id, parent_task_id, parent_session_id, agent, permission, cwd, prompt, plan_node,
+                              deviation, status, child_session_id, resumed_from, depth, created_at)
+            VALUES ('first', 'c', NULL, 'root-session', 'codex', 'full', '/fixture/project', '实现。补充', 'build',
+                    'reassigned', 'done', 'codex-session', NULL, 1, '1970-01-01 00:00:02'),
+                   ('sibling', 'c', NULL, 'root-session', 'opencode', 'auto', '/fixture/project', '检查结果. More', NULL,
+                    'off_plan', 'failed', 'open-session', NULL, 1, '1970-01-01 00:00:03'),
+                   ('next', 'c', NULL, 'root-session', 'codex', 'full', '/fixture/project', '复核实现', 'build',
+                    NULL, 'done', 'codex-session', 'first', 1, '1970-01-01 00:00:05'),
+                   ('last', 'c', NULL, 'root-session', 'codex', 'full', '/fixture/project', '再次复核', 'build',
+                    NULL, 'running', 'codex-session', 'next', 1, '1970-01-01 00:00:05'),
+                   ('child', 'c', 'next', 'codex-session', 'opencode', 'auto', '/fixture/project', '核对边界
+            补充说明', NULL, NULL, 'queued', NULL, NULL, 2, '1970-01-01 00:00:06'),
+                   ('peer-first', 'peer', NULL, NULL, 'codex', 'full', '/fixture/project', '原始并发任务。详情', NULL,
+                    NULL, 'done', 'peer-session', NULL, 1, '1970-01-01 00:00:01'),
+                   ('peer-next', 'peer', NULL, NULL, 'codex', 'full', '/fixture/project', '继续并发任务', NULL,
+                    NULL, 'done', 'peer-session', 'peer-first', 1, '1970-01-01 00:00:03');
+            UPDATE task SET model = 'gpt', effort = 'high', pid = 123, process_group_id = 456,
+                process_group_started_at = 987, result = '完成', started_at = '1970-01-01 00:00:02',
+                ended_at = '1970-01-01 00:00:04' WHERE id = 'first';
+            INSERT INTO event (chain_id, task_id, type, summary)
+            VALUES ('c', 'sibling', 'concurrent_cwd', 'first'),
+                   ('peer', 'peer-next', 'concurrent_cwd', 'first');
+            """, arguments: [confirmed])
+    }
+}
+
+@Test func chainDetailGroupsResumeRoundsAndFindsConcurrentPeers() throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let store = try TaskStore(home: home.url)
+    try populateChains(store)
+    let library = try SessionLibrary(environment: home.environment)
+    let detail = try #require(try library.chainDetail(id: "c"))
+    #expect(detail.summary.title == "主链路")
+    #expect(detail.summary.taskCount == 5)
+    #expect(detail.summary.createdAt == Date(timeIntervalSince1970: 1))
+    #expect(detail.summary.updatedAt == Date(timeIntervalSince1970: 9))
+    #expect(detail.rootSessionID == "root-session")
+    #expect(detail.rootAgent == "claude")
+    #expect(detail.cwd == "/fixture/project")
+    #expect(detail.nodes.map(\.id) == ["first", "sibling", "child"])
+    let first = try #require(detail.nodes.first)
+    #expect(first.rounds.map(\.id) == ["first", "next", "last"])
+    #expect(first.status == .running)
+    #expect(first.title == "实现组件")
+    #expect(first.deviation == .reassigned(plannedAgent: "claude"))
+    #expect(detail.nodes.first { $0.id == "sibling" }?.deviation == .offPlan)
+    #expect(detail.nodes.first { $0.id == "sibling" }?.title == "检查结果")
+    #expect(detail.nodes.last?.parentID == "first")
+    #expect(detail.nodes.last?.title == "核对边界")
+    #expect(detail.placeholders.map(\.key) == ["review"])
+    #expect(detail.pendingPlanID == "pending")
+    #expect(detail.concurrency.map(\.taskID) == ["sibling", "peer-next"])
+    #expect(detail.concurrency.map(\.otherTaskID) == ["first", "first"])
+    #expect(detail.taskNodeTitles["peer-next"] == "原始并发任务")
+    let task = try #require(detail.tasks.first)
+    #expect(task.createdAt == Date(timeIntervalSince1970: 2))
+    #expect(task.startedAt == Date(timeIntervalSince1970: 2))
+    #expect(task.endedAt == Date(timeIntervalSince1970: 4))
+    #expect(task.pid == 123)
+    #expect(task.processGroupId == 456)
+    #expect(task.processGroupStartedAt == 987)
+    #expect(task.effort == "high")
+    #expect(task.result == "完成")
+}
+
+@Test func chainSummaryPrioritizesCurrentActivityAndLatestCompletion() throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let store = try TaskStore(home: home.url)
+    try populateChains(store)
+    let library = try SessionLibrary(environment: home.environment)
+    #expect(try library.chains().map(\.id) == ["peer", "c", "empty"])
+    #expect(try library.chains(unassignedOnly: true).map(\.status) == [.done, .idle])
+
+    func status() throws -> ChainStatus? { try library.chains(workspaceID: "w").first?.status }
+    #expect(try status() == .running)
+    try store.pool.write { db in
+        try db.execute(sql: "UPDATE task SET status = 'done', ended_at = '1970-01-01 00:00:07' WHERE id = 'last'")
+    }
+    #expect(try status() == .queued)
+    try store.pool.write { db in
+        try db.execute(sql: "UPDATE task SET status = 'canceled', ended_at = '1970-01-01 00:00:08' WHERE id = 'child'")
+    }
+    #expect(try status() == .pending)
+    try store.pool.write { db in
+        try db.execute(sql: "UPDATE plan SET status = 'rejected' WHERE id = 'pending'")
+    }
+    #expect(try status() == .canceled)
+    try store.pool.write { db in
+        try db.execute(sql: "UPDATE task SET ended_at = '1970-01-01 00:00:09' WHERE id = 'sibling'")
+    }
+    #expect(try status() == .failed)
+    try store.pool.write { db in
+        try db.execute(sql: "UPDATE task SET ended_at = '1970-01-01 00:00:10' WHERE id = 'next'")
+    }
+    #expect(try status() == .done)
+}

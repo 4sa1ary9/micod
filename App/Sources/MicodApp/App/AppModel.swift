@@ -8,6 +8,7 @@ final class AppModel {
     enum Scope: Hashable {
         case workspace(String)
         case unassigned
+        case chain(String)
     }
 
     enum SettingsTab: Hashable {
@@ -28,6 +29,11 @@ final class AppModel {
     private(set) var activeChains: [ActiveChain] = []
     private(set) var activityError: String?
     private(set) var workspaces: [Workspace] = []
+    private(set) var recentChains: [String?: [ChainSummary]] = [:]
+    private(set) var chain: ChainDetail?
+    private(set) var selectedNodeID: String?
+    private(set) var chainRevision = 0
+    private(set) var isLoadingChain = false
     private(set) var statuses: [String: SessionIndexStatus] = [:]
     private(set) var installedAgents: Set<String> = []
     private(set) var sessions: [Session] = []
@@ -51,6 +57,10 @@ final class AppModel {
     var errorMessage: String?
 
     var isSearching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var showingChain: Bool {
+        if case .chain = scope { return !isSearching }
+        return false
+    }
 
     @ObservationIgnored private let sources = SessionSources()
     @ObservationIgnored private var library: SessionLibrary?
@@ -64,6 +74,7 @@ final class AppModel {
     @ObservationIgnored private var activityTask: Task<Void, Never>?
     @ObservationIgnored private var listTask: Task<Void, Never>?
     @ObservationIgnored private var readingTask: Task<Void, Never>?
+    @ObservationIgnored private var chainTask: Task<Void, Never>?
 
     deinit {
         if let notifyToken { notify_cancel(notifyToken) }
@@ -133,10 +144,20 @@ final class AppModel {
     func selectScope(_ selection: Scope?) {
         guard let selection, scope != selection else { return }
         scope = selection
+        chainTask?.cancel()
+        chain = nil
+        selectedNodeID = nil
         switch selection {
         case let .workspace(id): UserDefaults.standard.set(id, forKey: "selectedWorkspace")
         case .unassigned: UserDefaults.standard.set("", forKey: "selectedWorkspace")
+        case let .chain(id):
+            UserDefaults.standard.set(id, forKey: "selectedChain")
+            jump = nil
+            if isSearching { setQuery("") }
+            loadChain()
+            return
         }
+        UserDefaults.standard.removeObject(forKey: "selectedChain")
         if !isSearching {
             openSession(nil)
             sessions = []
@@ -162,6 +183,7 @@ final class AppModel {
         guard text != query else { return }
         query = text
         selectedHitID = nil
+        if !isSearching { jump = nil }
         hits = []
         loadList(debounce: isSearching)
     }
@@ -173,6 +195,9 @@ final class AppModel {
     }
 
     func openSession(_ id: String?, jump: Jump? = nil) {
+        if id != nil, showingChain {
+            selectScope(chain?.summary.workspaceID.map { .workspace($0) } ?? .unassigned)
+        }
         if id != sessionID {
             sessionID = id
             UserDefaults.standard.set(id, forKey: "selectedSession")
@@ -181,6 +206,23 @@ final class AppModel {
         }
         self.jump = jump
         loadReading()
+    }
+
+    func selectNode(_ id: String?) {
+        selectedNodeID = id
+    }
+
+    func chainConversation(id: String) async throws -> ReadingSession? {
+        guard let library else { return nil }
+        return try await Task.detached(priority: .userInitiated) {
+            try ReadingSession.load(id: id, library: library)
+        }.value
+    }
+
+    func cancelTask(id: String) async throws {
+        let reviewer = try await reviewDelegation()
+        _ = try await reviewer.cancel(taskID: id)
+        loadChain()
     }
 
     func requestSync(full: Bool = false) {
@@ -288,7 +330,7 @@ final class AppModel {
         refreshTask?.cancel()
         refreshTask = Task {
             do {
-                let (workspaces, statuses, installed) = try await Task.detached(priority: .userInitiated) {
+                let (workspaces, statuses, installed, chains) = try await Task.detached(priority: .userInitiated) {
                     let paths = [
                         "claude": [sources.claudeProjects], "codex": [sources.codexState],
                         "opencode": [sources.openCode], "agy": [sources.antigravityDesktop, sources.antigravityCLI],
@@ -296,14 +338,16 @@ final class AppModel {
                     let installed = Set(paths.compactMap { id, urls in
                         urls.contains { FileManager.default.fileExists(atPath: $0.path) } ? id : nil
                     })
-                    return (try library.workspaces(), try library.indexStatus(), installed)
+                    return (try library.workspaces(), try library.indexStatus(), installed, try library.chains())
                 }.value
                 guard !Task.isCancelled else { return }
                 self.statuses = Dictionary(uniqueKeysWithValues: statuses.map { ($0.agent, $0) })
                 installedAgents = installed
+                recentChains = Dictionary(grouping: chains, by: \.workspaceID).mapValues { Array($0.prefix(20)) }
                 applyWorkspaces(workspaces)
+                loadChain()
                 loadList(showProgress: false)
-                loadReading()
+                if !showingChain { loadReading() }
             } catch {
                 guard !Task.isCancelled else { return }
                 isLoadingList = false
@@ -334,25 +378,52 @@ final class AppModel {
     private func applyWorkspaces(_ workspaces: [Workspace]) {
         self.workspaces = workspaces
         if scope == nil {
-            let saved = UserDefaults.standard.string(forKey: "selectedWorkspace")
-            if saved == "" {
-                scope = .unassigned
-            } else if let saved, workspaces.contains(where: { $0.id == saved }) {
-                scope = .workspace(saved)
-            } else {
-                scope = workspaces.first.map { .workspace($0.id) } ?? .unassigned
-            }
+            scope = UserDefaults.standard.string(forKey: "selectedChain").map { .chain($0) } ?? savedSessionScope
         } else if case let .workspace(id) = scope, !workspaces.contains(where: { $0.id == id }) {
             selectScope(workspaces.first.map { .workspace($0.id) } ?? .unassigned)
         }
     }
 
+    private var savedSessionScope: Scope {
+        let saved = UserDefaults.standard.string(forKey: "selectedWorkspace")
+        if saved == "" { return .unassigned }
+        if let saved, workspaces.contains(where: { $0.id == saved }) { return .workspace(saved) }
+        return workspaces.first.map { .workspace($0.id) } ?? .unassigned
+    }
+
+    private func loadChain() {
+        guard let library, case let .chain(id) = scope else { return }
+        chainTask?.cancel()
+        isLoadingChain = chain == nil
+        chainTask = Task {
+            do {
+                let detail = try await Task.detached(priority: .userInitiated) { try library.chainDetail(id: id) }.value
+                guard !Task.isCancelled else { return }
+                isLoadingChain = false
+                guard let detail else {
+                    selectScope(savedSessionScope)
+                    return
+                }
+                chain = detail
+                if let selectedNodeID, !detail.nodes.contains(where: { $0.id == selectedNodeID }) {
+                    self.selectedNodeID = nil
+                }
+                chainRevision += 1
+            } catch {
+                guard !Task.isCancelled else { return }
+                isLoadingChain = false
+                report(error)
+            }
+        }
+    }
+
     private func loadList(debounce: Bool = false, showProgress: Bool = true) {
+        listTask?.cancel()
+        guard !showingChain else { return }
         guard let library, let scope else { return }
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let agent = agent
         let workspaceID = if case let .workspace(id) = scope { id } else { nil as String? }
-        listTask?.cancel()
         if showProgress { isLoadingList = true }
         listTask = Task {
             do {

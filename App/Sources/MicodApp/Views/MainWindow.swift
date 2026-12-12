@@ -6,19 +6,38 @@ struct MainWindow: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
     @FocusState private var searchFocused: Bool
+    @State private var expandedChains: Set<String?> = []
 
     var body: some View {
         NavigationSplitView {
             sidebar
                 .navigationSplitViewColumnWidth(min: 178, ideal: 210, max: 290)
         } content: {
-            content
-                .navigationSplitViewColumnWidth(min: 235, ideal: 295, max: 420)
-                .navigationTitle(model.isSearching ? "搜索结果" : scopeTitle)
-                .toolbar { agentFilter }
+            Group {
+                if model.showingChain {
+                    if let chain = model.chain {
+                        ChainView(model: model, chain: chain).id(chain.summary.id)
+                    } else if model.isLoadingChain {
+                        ProgressView()
+                    } else {
+                        ContentUnavailableView("无法读取链路", systemImage: "point.3.connected.trianglepath.dotted")
+                    }
+                } else {
+                    content
+                        .navigationTitle(model.isSearching ? "搜索结果" : scopeTitle)
+                        .toolbar { agentFilter }
+                }
+            }
+            .navigationSplitViewColumnWidth(min: model.showingChain ? 540 : 235,
+                                            ideal: model.showingChain ? 640 : 295,
+                                            max: model.showingChain ? 960 : 420)
         } detail: {
             Group {
-                if let reading = model.reading {
+                if model.showingChain {
+                    if let chain = model.chain {
+                        ChainInspector(model: model, chain: chain).id(chain.summary.id)
+                    }
+                } else if let reading = model.reading {
                     SessionReader(model: model, reading: reading)
                         .id(reading.session.id)
                 } else if model.isLoadingSession {
@@ -75,14 +94,18 @@ struct MainWindow: View {
             List(selection: Binding(get: { model.scope }, set: model.selectScope)) {
                 ForEach(model.workspaces) { workspace in
                     Section {
+                        chainGroup(workspaceID: workspace.id)
                         Label("全部会话", systemImage: "text.bubble")
                             .tag(AppModel.Scope.workspace(workspace.id))
                     } header: {
                         Text(workspace.name).lineLimit(1).help(workspace.name)
                     }
                 }
-                Label("未归类", systemImage: "tray")
-                    .tag(AppModel.Scope.unassigned)
+                Section("未归类") {
+                    chainGroup(workspaceID: nil)
+                    Label("全部会话", systemImage: "tray")
+                        .tag(AppModel.Scope.unassigned)
+                }
                 if model.workspaces.isEmpty {
                     Button("从常用目录添加…") { model.showSuggestions = true }
                         .buttonStyle(.link)
@@ -111,6 +134,32 @@ struct MainWindow: View {
             syncStatus.padding(.horizontal, 13).padding(.vertical, 9)
         }
         .onChange(of: model.searchFocusRequest) { _, _ in searchFocused = true }
+        .onChange(of: model.chain?.summary.id, initial: true) { _, _ in
+            if let chain = model.chain { expandedChains.insert(chain.summary.workspaceID) }
+        }
+    }
+
+    @ViewBuilder private func chainGroup(workspaceID: String?) -> some View {
+        if let chains = model.recentChains[workspaceID], !chains.isEmpty {
+            DisclosureGroup(isExpanded: Binding(
+                get: { expandedChains.contains(workspaceID) },
+                set: {
+                    if $0 { expandedChains.insert(workspaceID) }
+                    else { expandedChains.remove(workspaceID) }
+                }
+            )) {
+                ForEach(chains) { chain in
+                    HStack(spacing: 6) {
+                        StatusGlyph(status: .chain(chain.status))
+                        Text(chain.title).lineLimit(1)
+                    }
+                    .help(chain.title)
+                    .tag(AppModel.Scope.chain(chain.id))
+                }
+            } label: {
+                Label("链路", systemImage: "arrow.branch")
+            }
+        }
     }
 
     private var syncStatus: some View {

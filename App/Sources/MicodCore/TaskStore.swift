@@ -15,29 +15,33 @@ public enum TaskStatus: String, Codable, Sendable, DatabaseValueConvertible {
     var isFinished: Bool { self != .queued && self != .running }
 }
 
-struct TaskRecord: Decodable, FetchableRecord, Sendable {
-    static let databaseColumnDecodingStrategy = DatabaseColumnDecodingStrategy.convertFromSnakeCase
+public struct TaskRecord: Decodable, FetchableRecord, Identifiable, Sendable {
+    public static let databaseColumnDecodingStrategy = DatabaseColumnDecodingStrategy.convertFromSnakeCase
 
-    let id: String
-    let chainId: String
-    let parentTaskId: String?
-    let parentSessionId: String?
-    let agent: String
-    let model: String?
-    let effort: String?
-    let permission: String
-    let cwd: String
-    let prompt: String
-    let planNode: String?
-    let deviation: String?
-    let status: TaskStatus
-    let processGroupId: Int32?
-    let processGroupStartedAt: Int64?
-    let childSessionId: String?
-    let resumedFrom: String?
-    let depth: Int
-    let result: String?
-    let error: String?
+    public let id: String
+    public let chainId: String
+    public let parentTaskId: String?
+    public let parentSessionId: String?
+    public let agent: String
+    public let model: String?
+    public let effort: String?
+    public let permission: String
+    public let cwd: String
+    public let prompt: String
+    public let planNode: String?
+    public let deviation: String?
+    public let status: TaskStatus
+    public let pid: Int32?
+    public let processGroupId: Int32?
+    public let processGroupStartedAt: Int64?
+    public let childSessionId: String?
+    public let resumedFrom: String?
+    public let depth: Int
+    public let result: String?
+    public let error: String?
+    public let createdAt: Date
+    public let startedAt: Date?
+    public let endedAt: Date?
 
     static func require(_ db: Database, _ id: String) throws -> Self {
         guard let task = try fetchOne(db, sql: "SELECT * FROM task WHERE id = ?", arguments: [id]) else {
