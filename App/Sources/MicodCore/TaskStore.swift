@@ -24,10 +24,15 @@ struct TaskRecord: Decodable, FetchableRecord, Sendable {
     let parentSessionId: String?
     let agent: String
     let model: String?
+    let effort: String?
     let permission: String
     let cwd: String
     let prompt: String
+    let planNode: String?
+    let deviation: String?
     let status: TaskStatus
+    let processGroupId: Int32?
+    let processGroupStartedAt: Int64?
     let childSessionId: String?
     let resumedFrom: String?
     let depth: Int
@@ -107,7 +112,7 @@ struct TaskStore: Sendable {
     }
 
     static func addEvent(
-        _ db: Database, chainID: String, taskID: String, type: String, summary: String
+        _ db: Database, chainID: String, taskID: String? = nil, type: String, summary: String
     ) throws {
         try db.execute(sql: """
             INSERT INTO event (chain_id, task_id, type, summary) VALUES (?, ?, ?, ?)
@@ -244,6 +249,26 @@ struct TaskStore: Sendable {
                     synced_at REAL NOT NULL,
                     storage_error TEXT
                 );
+                """)
+        }
+        migrator.registerMigration("m2") { db in
+            try db.execute(sql: """
+                CREATE TABLE plan (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    chain_id TEXT NOT NULL REFERENCES chain(id),
+                    version INTEGER NOT NULL,
+                    title TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    goal TEXT NOT NULL,
+                    nodes_json TEXT NOT NULL,
+                    user_note TEXT,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    decided_at TEXT,
+                    UNIQUE (chain_id, version)
+                );
+                ALTER TABLE task ADD COLUMN process_group_id INTEGER;
+                ALTER TABLE task ADD COLUMN process_group_started_at INTEGER;
                 """)
         }
         return migrator

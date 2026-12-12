@@ -46,7 +46,7 @@ public struct SessionLibrary: Sendable {
                         """, arguments: [workspace.id, workspace.name, Self.encodePaths(workspace.roots),
                                           Self.encodePaths(workspace.gitRemotes), workspace.createdAt])
                 }
-                try Self.assign(assignments, in: db)
+                try Self.assignWorkspaces(assignments, in: db)
             }
         }
     }
@@ -70,7 +70,7 @@ public struct SessionLibrary: Sendable {
                     UPDATE workspace SET name = ?, roots_json = ?, git_remotes_json = ? WHERE id = ?
                     """, arguments: [workspace.name, Self.encodePaths(workspace.roots),
                                       Self.encodePaths(workspace.gitRemotes), id])
-                try Self.assign(assignments, in: db)
+                try Self.assignWorkspaces(assignments, in: db)
             }
             return workspace
         }
@@ -81,7 +81,7 @@ public struct SessionLibrary: Sendable {
             let assignments = try reassignedSessions(workspaces().filter { $0.id != id })
             try store.write { db in
                 try db.execute(sql: "DELETE FROM workspace WHERE id = ?", arguments: [id])
-                try Self.assign(assignments, in: db)
+                try Self.assignWorkspaces(assignments, in: db)
             }
         }
     }
@@ -89,7 +89,7 @@ public struct SessionLibrary: Sendable {
     public func reclassifySessions() throws {
         try withIndexLock {
             let assignments = try reassignedSessions(workspaces())
-            if !assignments.isEmpty { try store.write { try Self.assign(assignments, in: $0) } }
+            try store.write { try Self.assignWorkspaces(assignments, in: $0) }
         }
     }
 
@@ -237,7 +237,7 @@ public struct SessionLibrary: Sendable {
         try store.pool.read { try Row.fetchAll($0, sql: sql, arguments: arguments).map(Session.init) }
     }
 
-    private static func fetchWorkspaces(_ db: Database) throws -> [Workspace] {
+    static func fetchWorkspaces(_ db: Database) throws -> [Workspace] {
         try Row.fetchAll(db, sql: "SELECT * FROM workspace ORDER BY created_at, id").map { row in
             let decoder = JSONDecoder()
             let roots = try decoder.decode([String].self, from: Data((row["roots_json"] as String).utf8))
@@ -261,9 +261,18 @@ public struct SessionLibrary: Sendable {
         }
     }
 
-    private static func assign(_ assignments: [(String, String?)], in db: Database) throws {
+    private static func assignWorkspaces(_ assignments: [(String, String?)], in db: Database) throws {
         for (sessionID, workspaceID) in assignments {
             try db.execute(sql: "UPDATE session SET workspace_id = ? WHERE id = ?", arguments: [workspaceID, sessionID])
+        }
+        var matcher = try WorkspaceMatcher(fetchWorkspaces(db))
+        for row in try Row.fetchAll(db, sql: "SELECT id, cwd, workspace_id FROM chain") {
+            let workspaceID = matcher.workspaceID(for: row["cwd"])
+            let previousID: String? = row["workspace_id"]
+            if workspaceID != previousID {
+                try db.execute(sql: "UPDATE chain SET workspace_id = ? WHERE id = ?",
+                               arguments: [workspaceID, row["id"] as String])
+            }
         }
     }
 

@@ -73,7 +73,7 @@ queued ──► running ──► done
   - 原始输出追加到 `logs/<task-id>.log`；
   - 子进程退出后写入 `result` 和最终状态。
 - **续接**（`resume_task_id`）：新建一条任务，`resumed_from` 指向原任务，复用原任务的 `agent`、`cwd`、`child_session_id`、链路、父节点和深度，以 resume 命令启动。原任务必须已结束且有子会话 ID。界面把同一子会话的多轮任务显示为一个节点的多轮。
-- `cancel`：对任务的进程组发送 SIGTERM，5 秒后仍未退出则发送 SIGKILL，状态置为 `canceled`。
+- `cancel`：先把状态置为 `canceled`，再对任务的进程组发送 SIGTERM，5 秒后仍未退出则发送 SIGKILL。`run-task` 以新会话启动，自己就是进程组组长；它用 `posix_spawn` 启动子 Agent 时不另建进程组，所以一次信号能同时结束两者。Runner 发现状态已不是 `running` 时不再改写。`queued` 的任务直接标记为取消，`run-task` 看到后不再启动。
 - 超时：不设默认超时。长任务是正常情况，用户可以在界面上取消。
 - 同一 Agent 连续失败不做自动重试。失败原因写入 `result`，由主 Agent 决定是换 Agent 还是续接。
 
@@ -130,10 +130,12 @@ session_index_status(agent, session_count, failure_count, synced_at, storage_err
 message(session_id, seq, role, kind, text, ts)        -- kind: text | tool_call | tool_result | thinking
 message_fts USING fts5(text, content='message', tokenize='trigram')
 chain(id, workspace_id, title, root_session_id, root_agent, cwd, created_at, updated_at)
-plan(id, chain_id, version, mode, status, goal, nodes_json, user_note, created_at, decided_at)
+plan(id, chain_id, version, title, mode, status, goal, nodes_json, user_note, created_at, decided_at)
+     -- status: pending | confirmed | rejected | superseded；同链路再次提交时旧的 pending 改为 superseded
 task(id, chain_id, parent_task_id, parent_session_id, agent, model, effort,
      permission, cwd, prompt, plan_node, deviation,      -- deviation: null | reassigned | off_plan
-     status, pid, child_session_id, resumed_from, depth,
+     status, pid, process_group_id, process_group_started_at,  -- 取消时用；启动时间用于排除进程组 ID 被复用
+     child_session_id, resumed_from, depth,
      result, error, created_at, started_at, ended_at)
 event(id, ts, chain_id, task_id, type, summary)
      -- type: delegated | started | session_bound | activity | finished | failed | canceled

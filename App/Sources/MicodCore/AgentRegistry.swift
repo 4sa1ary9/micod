@@ -14,6 +14,16 @@ public struct AgentDefinition: Decodable, Sendable {
     public let history: String?
     public let icon: String?
     public let color: String?
+    public let effort: [String]?
+    private let configuredModels: [String]?
+    public var models: [String] { configuredModels ?? [] }
+
+    var available: Bool { enabled && (unavailableReason ?? "").isEmpty }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, executable, enabled, unavailableReason, output, start, resume, permission
+        case terminalResume, history, icon, color, effort, configuredModels = "models"
+    }
 
     public static func defaultAppearance(for id: String) -> (icon: String, color: String?) {
         switch id {
@@ -25,12 +35,12 @@ public struct AgentDefinition: Decodable, Sendable {
         }
     }
 
-    func arguments(cwd: String, sessionID: String?, permission mode: String, model: String?) throws -> [String] {
+    func arguments(cwd: String, sessionID: String?, permission mode: String, model: String?, effort value: String? = nil) throws -> [String] {
         guard let permissionArguments = permission[mode] else {
             throw MicodError("Agent \(id) 未配置 \(mode) 权限参数")
         }
         let template = sessionID == nil ? start : resume
-        return template.flatMap { argument -> [String] in
+        var arguments = template.flatMap { argument -> [String] in
             switch argument {
             case "{cwd}": return [cwd]
             case "{session_id}": return sessionID.map { [$0] } ?? []
@@ -40,6 +50,11 @@ public struct AgentDefinition: Decodable, Sendable {
             default: return [argument]
             }
         }
+        if let effort, let value {
+            let index = arguments.last == "-" ? arguments.count - 1 : arguments.count
+            arguments.insert(contentsOf: effort.map { $0.replacingOccurrences(of: "{effort}", with: value) }, at: index)
+        }
+        return arguments
     }
 
     func executableURL() throws -> URL {
@@ -62,6 +77,38 @@ public struct AgentDefinition: Decodable, Sendable {
             throw MicodError("找不到可执行文件 \(executable)（Agent \(id)）")
         }
         return URL(fileURLWithPath: path)
+    }
+}
+
+public struct AgentSummary: Encodable, Sendable {
+    public let id: String
+    public let name: String
+    public let models: [String]
+    public let enabled: Bool
+    public let available: Bool
+    public let unavailableReason: String?
+
+    init(_ agent: AgentDefinition) {
+        id = agent.id
+        name = agent.name
+        models = agent.models
+        enabled = agent.enabled
+        available = agent.available
+        unavailableReason = agent.unavailableReason
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, models, enabled, available, unavailableReason = "unavailable_reason"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(name, forKey: .name)
+        try values.encode(models, forKey: .models)
+        try values.encode(enabled, forKey: .enabled)
+        try values.encode(available, forKey: .available)
+        try values.encode(unavailableReason, forKey: .unavailableReason)
     }
 }
 
@@ -104,6 +151,7 @@ public struct AgentRegistry: Sendable {
       {
         "id": "claude", "name": "Claude Code", "executable": "claude", "enabled": true,
         "icon": "asterisk", "color": "#D97757",
+        "models": ["opus", "sonnet", "haiku"], "effort": ["--effort", "{effort}"],
         "unavailable_reason": null, "output": "claude-stream-json",
         "start": ["-p", "--output-format", "stream-json", "--verbose", "{permission}", "{model?:--model}"],
         "resume": ["-p", "--output-format", "stream-json", "--verbose", "{permission}", "{model?:--model}", "--resume", "{session_id}"],
@@ -113,6 +161,7 @@ public struct AgentRegistry: Sendable {
       {
         "id": "codex", "name": "Codex", "executable": "codex", "enabled": true,
         "icon": "chevron.left.forwardslash.chevron.right", "color": "#5B5BD6",
+        "models": [], "effort": ["-c", "model_reasoning_effort={effort}"],
         "unavailable_reason": null, "output": "codex-jsonl",
         "start": ["exec", "--json", "--skip-git-repo-check", "-C", "{cwd}", "{permission}", "{model?:-m}", "-"],
         "resume": ["exec", "resume", "{session_id}", "--json", "--skip-git-repo-check", "{permission}", "{model?:-m}", "-"],
@@ -122,6 +171,7 @@ public struct AgentRegistry: Sendable {
       {
         "id": "opencode", "name": "OpenCode", "executable": "opencode", "enabled": true,
         "icon": "curlybraces", "color": "#0E9F9A",
+        "models": [],
         "unavailable_reason": null, "output": "opencode-json",
         "start": ["run", "--standalone", "--format", "json", "{permission}", "{model?:-m}"],
         "resume": ["run", "--standalone", "--format", "json", "{permission}", "{model?:-m}", "--session", "{session_id}"],
@@ -131,6 +181,7 @@ public struct AgentRegistry: Sendable {
       {
         "id": "agy", "name": "Antigravity", "executable": "agy", "enabled": true,
         "icon": "paperplane", "color": "#4285F4",
+        "models": [],
         "unavailable_reason": "当前无额度", "output": "agy-stream-json",
         "start": ["-p", "--output-format", "stream-json", "{permission}", "{model?:--model}"],
         "resume": ["-p", "--output-format", "stream-json", "{permission}", "{model?:--model}", "--conversation", "{session_id}"],

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import GRDB
 import Testing
@@ -85,6 +86,94 @@ func runnerStoresFailure(_ scenario: String) async throws {
     }
 }
 
+@Test(arguments: ["sleep", "ignore-term"])
+func cancelStopsRunningProcessGroupAndPreservesCanceledState(_ scenario: String) async throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let environment = try fakeAgent(in: home)
+    var settings = MicodSettings.defaults
+    settings.childPreamble = "本机自定义说明"
+    settings.permissionOverrides = ["codex": .auto]
+    try settings.save(environment: environment)
+    let delegation = try Delegation(environment: environment, callerCWD: home.url.path)
+    let id = try await delegation.delegate(agent: "codex", prompt: "等待取消", effort: "high")
+    let store = try TaskStore(home: home.url)
+    let worker = Task.detached {
+        var environment = environment
+        environment["MICOD_TEST_SCENARIO"] = scenario
+        try Runner.run(taskID: id, environment: environment)
+    }
+
+    let deadline = ContinuousClock.now + .seconds(5)
+    var sleeperPID: Int32?
+    while ContinuousClock.now < deadline {
+        if let text = try? captured(in: home, id, "sleep"), let pid = Int32(text) {
+            sleeperPID = pid
+            break
+        }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    let running = try store.task(id)
+    let groupID = try #require(running.processGroupId)
+    let groupStart = try #require(running.processGroupStartedAt)
+    try #require(groupID > 1 && groupID != getpgrp())
+    defer {
+        if Runner.groupStartTime(groupID) == groupStart { kill(-groupID, SIGKILL) }
+    }
+    let sleeper = try #require(sleeperPID)
+    #expect(getpgid(sleeper) == groupID)
+
+    let overlapping = try await delegation.delegate(agent: "codex", prompt: "并发执行")
+    try Runner.run(taskID: overlapping, environment: environment)
+    let otherTask = try await store.pool.read { db in
+        try String.fetchOne(db, sql: "SELECT summary FROM event WHERE task_id = ? AND type = 'concurrent_cwd'",
+                            arguments: [overlapping])
+    }
+    #expect(otherTask == id)
+    #expect(try captured(in: home, id, "stdin") == "本机自定义说明\n\n等待取消")
+    #expect(try captured(in: home, id, "args").split(separator: "\n").suffix(4) == [
+        "--approve-for-me", "-c", "model_reasoning_effort=high", "-",
+    ])
+
+    let cancelStart = ContinuousClock.now
+    let canceled = try await delegation.cancel(taskID: id)
+    #expect(canceled.status == .canceled)
+    if scenario == "ignore-term" {
+        #expect(cancelStart.duration(to: .now) >= .seconds(5))
+    }
+    let exitDeadline = ContinuousClock.now + .seconds(2)
+    var signalStatus = kill(-groupID, 0)
+    var signalError = errno
+    while (signalStatus != -1 || signalError != ESRCH), ContinuousClock.now < exitDeadline {
+        try await Task.sleep(for: .milliseconds(20))
+        signalStatus = kill(-groupID, 0)
+        signalError = errno
+    }
+    try #require(signalStatus == -1 && signalError == ESRCH, "检查进程组退出时 kill 返回 \(signalStatus)，errno \(signalError)")
+    try await worker.value
+    #expect(try store.task(id).status == .canceled)
+    let events = try await store.pool.read { db in
+        try String.fetchAll(db, sql: "SELECT type FROM event WHERE task_id = ? ORDER BY id", arguments: [id])
+    }
+    #expect(events == ["delegated", "started", "canceled"])
+}
+
+@Test func cancelQueuedTaskPreventsRunnerLaunch() async throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let environment = try fakeAgent(in: home)
+    let delegation = try Delegation(environment: environment, callerCWD: home.url.path)
+    let id = try await delegation.delegate(agent: "codex", prompt: "取消排队任务")
+    let canceled = try await delegation.cancel(taskID: id)
+    #expect(canceled.status == .canceled)
+    try Runner.run(taskID: id, environment: environment)
+    #expect(!FileManager.default.fileExists(atPath: home.url.appending(path: "\(id).args").path))
+    let result = try await delegation.wait(taskIDs: [id], seconds: 0)
+    #expect(result.first?.status == .canceled)
+    let repeated = try await delegation.cancel(taskID: id)
+    #expect(repeated.status == .canceled)
+}
+
 private func fakeAgent(in home: TestHome, missing: Bool = false) throws -> [String: String] {
     _ = try TaskStore(home: home.url)
     _ = try AgentRegistry(home: home.url)
@@ -114,6 +203,16 @@ private func fakeAgent(in home: TestHome, missing: Bool = false) throws -> [Stri
             printf '%02050d' 0 | /usr/bin/tr 0 x >&2
             printf END >&2
             exit 2 ;;
+          sleep)
+            printf '%s' "$$" > "$capture.sleep"
+            exec /bin/sleep 30 ;;
+          ignore-term)
+            trap '' TERM
+            /bin/sleep 30 &
+            sleeper=$!
+            printf '%s' "$sleeper" > "$capture.sleep"
+            wait "$sleeper"
+            exit ;;
         esac
         printf 'fake agent stderr\n' >&2
         if [ "${2:-}" = resume ]; then
