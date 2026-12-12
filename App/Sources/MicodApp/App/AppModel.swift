@@ -11,7 +11,7 @@ final class AppModel {
     }
 
     enum SettingsTab: Hashable {
-        case workspaces, index
+        case general, agents, collaboration, workspaces, index
     }
 
     struct Jump: Equatable {
@@ -23,6 +23,10 @@ final class AppModel {
     static let agentIDs = ["claude", "codex", "opencode", "agy"]
 
     private(set) var agents: [String: AgentDefinition] = [:]
+    private(set) var registeredAgents: [AgentDefinition] = []
+    private(set) var pendingPlans: [PendingPlan] = []
+    private(set) var activeChains: [ActiveChain] = []
+    private(set) var activityError: String?
     private(set) var workspaces: [Workspace] = []
     private(set) var statuses: [String: SessionIndexStatus] = [:]
     private(set) var installedAgents: Set<String> = []
@@ -40,8 +44,9 @@ final class AppModel {
     private(set) var isLoadingList = true
     private(set) var isLoadingSession = false
     private(set) var isEditingWorkspaces = false
+    private(set) var isUpdatingRegistry = false
     var showSuggestions = false
-    var settingsTab: SettingsTab = .workspaces
+    var settingsTab: SettingsTab = .general
     var searchFocusRequest = 0
     var errorMessage: String?
 
@@ -49,12 +54,14 @@ final class AppModel {
 
     @ObservationIgnored private let sources = SessionSources()
     @ObservationIgnored private var library: SessionLibrary?
+    @ObservationIgnored private var delegation: Delegation?
     @ObservationIgnored private var watcher: SessionWatcher?
     @ObservationIgnored private var notifyToken: Int32?
     @ObservationIgnored private var started = false
     @ObservationIgnored private var queuedFullSync: Bool?
     @ObservationIgnored private var notificationTask: Task<Void, Never>?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var activityTask: Task<Void, Never>?
     @ObservationIgnored private var listTask: Task<Void, Never>?
     @ObservationIgnored private var readingTask: Task<Void, Never>?
 
@@ -71,7 +78,8 @@ final class AppModel {
                 self.library = library
                 do {
                     let registry = try await Task.detached { try AgentRegistry() }.value
-                    agents = Dictionary(registry.agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                    applyRegistry(registry)
+                    delegation = try await Task.detached { try Delegation() }.value
                 } catch {
                     report(error)
                 }
@@ -87,6 +95,39 @@ final class AppModel {
 
     func agentName(_ id: String) -> String {
         agents[id]?.name ?? id
+    }
+
+    func updateAvailability(id: String, enabled: Bool, reason: String?) async throws {
+        guard !isUpdatingRegistry else { return }
+        isUpdatingRegistry = true
+        defer { isUpdatingRegistry = false }
+        let registry = try await Task.detached {
+            try AgentRegistry.updateAvailability(id: id, enabled: enabled, unavailableReason: reason)
+        }.value
+        applyRegistry(registry)
+    }
+
+    func plan(id: String) async throws -> Plan {
+        let reader = try await reviewDelegation()
+        return try await reader.plan(id: id)
+    }
+
+    func decidePlan(id: String, nodes: [PlanNode]?, confirm: Bool, note: String?) async throws {
+        let reviewer = try await reviewDelegation()
+        try await reviewer.decidePlan(id: id, nodes: nodes, confirm: confirm, note: note)
+        refreshActivity()
+    }
+
+    private func applyRegistry(_ registry: AgentRegistry) {
+        agents = Dictionary(registry.agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        registeredAgents = registry.agents
+    }
+
+    private func reviewDelegation() async throws -> Delegation {
+        if let delegation { return delegation }
+        let reader = try await Task.detached { try Delegation() }.value
+        delegation = reader
+        return reader
     }
 
     func selectScope(_ selection: Scope?) {
@@ -242,6 +283,7 @@ final class AppModel {
 
     private func refresh() {
         guard let library else { return }
+        refreshActivity()
         let sources = sources
         refreshTask?.cancel()
         refreshTask = Task {
@@ -266,6 +308,25 @@ final class AppModel {
                 guard !Task.isCancelled else { return }
                 isLoadingList = false
                 report(error)
+            }
+        }
+    }
+
+    private func refreshActivity() {
+        guard let library else { return }
+        activityTask?.cancel()
+        activityTask = Task {
+            do {
+                let reader = try await reviewDelegation()
+                async let pending = reader.pendingPlans()
+                let chains = try await Task.detached(priority: .userInitiated) { try library.activeChains() }.value
+                let plans = try await pending
+                guard !Task.isCancelled else { return }
+                activeChains = chains
+                pendingPlans = plans
+                activityError = nil
+            } catch {
+                if !Task.isCancelled { activityError = error.localizedDescription }
             }
         }
     }

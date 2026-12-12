@@ -97,4 +97,5 @@ public struct PendingPlan: Identifiable, Sendable {
     public let title: String
     public let chainTitle: String
     public let nodeCount: Int
+    public let createdAt: Date
 }

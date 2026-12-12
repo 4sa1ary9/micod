@@ -4,6 +4,7 @@ import SwiftUI
 struct MainWindow: View {
     @Bindable var model: AppModel
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -90,6 +91,23 @@ struct MainWindow: View {
             }
             .listStyle(.sidebar)
             Divider()
+            if let first = model.pendingPlans.first {
+                Button {
+                    AppDelegate.activate()
+                    openWindow(id: "plan", value: first.id)
+                } label: {
+                    HStack(spacing: 6) {
+                        StatusGlyph(status: .pendingPlan)
+                        Text("\(model.pendingPlans.count) 个方案待确认")
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .padding(.horizontal, 13)
+                .padding(.top, 8)
+            }
             syncStatus.padding(.horizontal, 13).padding(.vertical, 9)
         }
         .onChange(of: model.searchFocusRequest) { _, _ in searchFocused = true }

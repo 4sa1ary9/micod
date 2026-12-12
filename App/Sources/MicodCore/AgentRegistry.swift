@@ -18,7 +18,7 @@ public struct AgentDefinition: Decodable, Sendable {
     private let configuredModels: [String]?
     public var models: [String] { configuredModels ?? [] }
 
-    var available: Bool { enabled && (unavailableReason ?? "").isEmpty }
+    public var available: Bool { enabled && (unavailableReason ?? "").isEmpty }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, executable, enabled, unavailableReason, output, start, resume, permission
@@ -57,7 +57,7 @@ public struct AgentDefinition: Decodable, Sendable {
         return arguments
     }
 
-    func executableURL() throws -> URL {
+    public func executableURL() throws -> URL {
         var path = executable
         if !path.hasPrefix("/") {
             let lookup = Process()
@@ -133,6 +133,24 @@ public struct AgentRegistry: Sendable {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         agents = try decoder.decode([AgentDefinition].self, from: data)
+    }
+
+    public static func updateAvailability(
+        id: String, enabled: Bool, unavailableReason: String?,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> AgentRegistry {
+        let home = TaskStore.defaultHome(environment: environment)
+        let url = home.appending(path: "agents.json")
+        let data = try Data(contentsOf: url)
+        guard var rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              let index = rows.firstIndex(where: { $0["id"] as? String == id }) else {
+            throw MicodError("未找到 Agent：\(id)")
+        }
+        rows[index]["enabled"] = enabled
+        rows[index]["unavailable_reason"] = unavailableReason.map { $0 as Any } ?? NSNull()
+        let updated = try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys])
+        try updated.write(to: url, options: .atomic)
+        return try AgentRegistry(home: home)
     }
 
     func availableAgent(_ id: String) throws -> AgentDefinition {

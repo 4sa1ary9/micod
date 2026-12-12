@@ -7,6 +7,15 @@ struct SettingsView: View {
 
     var body: some View {
         TabView(selection: $model.settingsTab) {
+            GeneralSettings()
+                .tabItem { Label("通用", systemImage: "gearshape") }
+                .tag(AppModel.SettingsTab.general)
+            AgentSettings(model: model)
+                .tabItem { Label("Agent", systemImage: "cpu") }
+                .tag(AppModel.SettingsTab.agents)
+            CollaborationSettings(model: model)
+                .tabItem { Label("协作", systemImage: "person.2") }
+                .tag(AppModel.SettingsTab.collaboration)
             WorkspaceSettings(model: model)
                 .tabItem { Label("工作区", systemImage: "folder") }
                 .tag(AppModel.SettingsTab.workspaces)
@@ -14,7 +23,7 @@ struct SettingsView: View {
                 .tabItem { Label("索引", systemImage: "list.bullet.rectangle") }
                 .tag(AppModel.SettingsTab.index)
         }
-        .frame(width: 675, height: 455)
+        .frame(width: 675, height: 490)
     }
 }
 

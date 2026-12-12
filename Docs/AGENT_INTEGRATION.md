@@ -81,6 +81,8 @@
 - 阻塞时长：Codex 的 MCP 工具调用超过 300 秒报超时；Claude Code、OpenCode 阻塞 590 秒正常返回。`wait` 的上限据此定为 280 秒。
 - `micod` 可执行文件放在应用包的 `Contents/Helpers/micod` 中。设置里的“安装命令行工具”会在 `~/.local/bin/micod` 建立软链接。
 - 只新增 micod 自己的条目，不修改、不删除用户已有的配置项（例如现有的 Vibe Island 和 herdr 钩子）。
+- 撤销注册：Claude Code 用 `claude mcp remove --scope user micod`，Codex 用 `codex mcp remove micod`，Antigravity 用 `agy mcp remove micod`。OpenCode 没有 `mcp remove` 子命令，设置页只显示配置文件位置，由用户手动删除 `mcp.micod`。
+- 注册状态只读检测：Claude 看 `~/.claude.json` 的 `mcpServers.micod`，Codex 看 `~/.codex/config.toml` 的 `[mcp_servers.micod]`，OpenCode 看 `~/.config/opencode/opencode.json(c)` 的 `mcp.micod`，Antigravity 看 `agy mcp list` 的输出（待实测）。
 
 ## 4. 会话索引器
 

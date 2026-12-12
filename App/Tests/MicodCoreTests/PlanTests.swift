@@ -27,6 +27,7 @@ private let implementation = PlanNode(key: "implementation", title: "实现", ag
     #expect(pending.map(\.id) == [review.planID])
     #expect(pending.first?.chainTitle == "人工审核")
     #expect(pending.first?.nodeCount == 1)
+    #expect(pending.first?.createdAt != nil)
     var updated = implementation
     updated.agent = "opencode"
     updated.model = "provider/model"
@@ -45,6 +46,32 @@ private let implementation = PlanNode(key: "implementation", title: "实现", ag
         try String.fetchAll(db, sql: "SELECT type FROM event WHERE chain_id = ? ORDER BY id", arguments: [auto.chainID])
     }
     #expect(events == ["plan_proposed", "plan_decided", "plan_proposed", "plan_decided"])
+}
+
+@Test func activeChainsKeepParentsAndResolvePlanNodeTitles() async throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let root = try Delegation(environment: home.environment)
+    let plan = try await root.planPropose(title: "活跃链路", goal: "完成实现", nodes: [implementation], mode: .auto)
+    let parentID = try await root.delegate(agent: "codex", prompt: "主任务", planNode: implementation.key)
+    let child = try Delegation(environment: home.environment.merging(["MICOD_TASK_ID": parentID]) { _, value in value })
+    let childID = try await child.delegate(agent: "opencode", prompt: "核对结果\n补充说明")
+    let store = try TaskStore(home: home.url)
+    try await store.pool.write { db in
+        try db.execute(sql: "UPDATE task SET status = 'done' WHERE id = ?", arguments: [parentID])
+    }
+    let library = try SessionLibrary(environment: home.environment)
+    let chains = try library.activeChains()
+    #expect(chains.map(\.id) == [plan.chainID])
+    let chain = try #require(chains.first)
+    #expect(chain.tasks.map(\.id) == [parentID, childID])
+    #expect(chain.tasks.map(\.status) == [.done, .queued])
+    #expect(chain.tasks.map(\.title) == ["实现", "核对结果"])
+    #expect(chain.tasks.last?.parentID == parentID)
+    try await store.pool.write { db in
+        try db.execute(sql: "UPDATE task SET status = 'done' WHERE id = ?", arguments: [childID])
+    }
+    #expect(try library.activeChains().isEmpty)
 }
 
 @Test func newProposalSupersedesPendingAndRejectionReturnsNote() async throws {
