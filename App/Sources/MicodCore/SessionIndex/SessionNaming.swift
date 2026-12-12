@@ -112,7 +112,7 @@ extension SessionLibrary {
             """
         try FileManager.default.createDirectory(at: store.namingDirectory, withIntermediateDirectories: true)
         let output = try process.run(agent: agent, cwd: store.namingDirectory.path, sessionID: nil, prompt: prompt,
-                                     permission: .auto, model: model, environment: environment)
+                                     permission: .auto, model: model, attachMCP: false, environment: environment)
         guard let titles = try? JSONDecoder().decode([String: String].self, from: Data(output.utf8))
             .mapValues({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }),
               Set(titles.keys) == Set(items.map(\.id)),

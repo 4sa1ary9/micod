@@ -24,11 +24,15 @@ public enum Runner {
             var parser = try OutputParser(output: agent.output)
             let sessionID = try task.resumedFrom.flatMap { try store.task($0).childSessionId }
             let executable = try agent.executableURL()
+            let settings = try MicodSettings.load(home: store.home)
+            // 还能往下委派的子任务才挂 micod MCP。
+            let mcp = task.depth < settings.maxDepth ? try MCPAttachment.current(home: store.home) : nil
             let arguments = try agent.arguments(
-                cwd: task.cwd, sessionID: sessionID, permission: task.permission, model: task.model, effort: task.effort
+                cwd: task.cwd, sessionID: sessionID, permission: task.permission, model: task.model, effort: task.effort,
+                mcp: mcp
             )
-            let preamble = try MicodSettings.load(home: store.home).resolvedChildPreamble
-            var childEnvironment = environment
+            let preamble = settings.resolvedChildPreamble
+            var childEnvironment = agent.environment(environment, mcp: mcp)
             childEnvironment["MICOD_HOME"] = store.home.path
             childEnvironment["MICOD_CHAIN_ID"] = task.chainId
             childEnvironment["MICOD_TASK_ID"] = task.id
@@ -161,7 +165,7 @@ public enum Runner {
         }
     }
 
-    /// App 直接运行一轮，不创建任务，也不继承调用方的委派上下文。
+    /// App 直接运行一轮，不创建任务，也不继承调用方的委派上下文。默认挂上 micod MCP，主 Agent 可以直接委派。
     public final class Turn: Sendable {
         private let process = OSAllocatedUnfairLock(initialState: (pid: pid_t(0), stopped: false))
 
@@ -175,17 +179,20 @@ public enum Runner {
         }
 
         public func run(agent: AgentDefinition, cwd: String, sessionID: String?, prompt: String,
-                        permission: PermissionMode, model: String? = nil, effort: String? = nil,
+                        permission: PermissionMode, model: String? = nil, effort: String? = nil, attachMCP: Bool = true,
                         environment: [String: String] = ProcessInfo.processInfo.environment,
                         onEvent: (OutputEvent) -> Void = { _ in }) throws -> String {
             guard agent.available else { throw MicodError(agent.unavailableReason ?? "Agent 未启用") }
             let executable = try agent.executableURL()
+            let mcp = attachMCP ? try MCPAttachment.current(home: TaskStore.defaultHome(environment: environment)) : nil
             let args = try agent.arguments(cwd: cwd, sessionID: sessionID, permission: permission.rawValue,
-                                           model: model, effort: effort)
+                                           model: model, effort: effort, mcp: mcp)
             var parser = try OutputParser(output: agent.output)
             let pipes = try AgentPipes()
             let errors = Pipe()
-            let env = environment.filter { !["MICOD_CHAIN_ID", "MICOD_TASK_ID", "MICOD_DEPTH", "MICOD_AGENT"].contains($0.key) }
+            let env = agent.environment(environment.filter {
+                !["MICOD_CHAIN_ID", "MICOD_TASK_ID", "MICOD_DEPTH", "MICOD_AGENT"].contains($0.key)
+            }, mcp: mcp)
             let pid = try process.withLock { state in
                 guard !state.stopped else { throw MicodError("本轮已停止") }
                 state.pid = try spawnAgent(executable: executable.path, arguments: args, environment: env, cwd: cwd,

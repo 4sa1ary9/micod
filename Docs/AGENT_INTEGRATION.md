@@ -6,7 +6,7 @@
 
 ## 1. 登记表 `agents.json`
 
-每个 Agent 一条记录。Runner、`list_agents` 和设置界面都只读这张表。接入新 Agent 只需追加一条，不改代码。默认版本以常量写在 MicodCore 里，`agents.json` 不存在时写出到 `~/Library/Application Support/micod/agents.json`，旧登记表缺少的模型、思考强度与删除参数在读取时从内置模板补齐。
+每个 Agent 一条记录。Runner、`list_agents` 和设置界面都只读这张表。接入新 Agent 只需追加一条，不改代码。默认版本以常量写在 MicodCore 里，`agents.json` 不存在时写出到 `~/Library/Application Support/micod/agents.json`，旧登记表缺少的模型、思考强度、删除参数与 MCP 挂载模板在读取时从内置模板补齐。
 
 ```json
 {
@@ -29,8 +29,9 @@
 
 - `enabled` 为 `false` 的 Agent 不出现在 `list_agents` 中。`unavailable_reason` 不为空时，Agent 仍会列出但标为不可用，`delegate` 会直接返回这个原因；用于额度暂时用完等情况，在设置中切换。Antigravity 默认填“当前无额度”。
 - `output` 指定输出解析器，由代码内置，目前有四个：`claude-stream-json`、`codex-jsonl`、`opencode-json`、`agy-stream-json`。新 Agent 可以复用已有的解析器；如果输出格式不同，就需要新增一个解析器（这是唯一需要改代码的情况）。
-- `delete` 是删除命令的参数模板。Codex 用 `delete <id>`，OpenCode 用 `session delete <id>` 并删除子会话，Antigravity 仅对 CLI 存储用 `conversations clean <id> --yes`。Claude Code 的 `{trash}` 将主文件和同名目录或单个子代理的 JSONL 与元数据移到废纸篓。仅在用户确认后执行，成功后同步对应来源。
+- `delete` 是删除命令的参数模板。Codex 用 `delete --force <id>`，OpenCode 用 `session delete <id>` 并删除子会话，Antigravity 仅对 CLI 存储用 `conversations clean <id> --yes`。Claude Code 的 `{trash}` 将主文件和同名目录或单个子代理的 JSONL 与元数据移到废纸篓。仅在用户确认后执行，成功后同步对应来源。
 - `history` 指定会话索引器，可以为空，为空表示不归集历史会话。
+- `mcp` 和 `mcp_env` 是 micod 启动 Agent 时临时挂上 micod MCP 的参数和环境变量模板，见 §3。
 - 占位符：`{cwd}`、`{session_id}`、`{permission}`（展开为当前权限模式对应的参数）、`{model?:-m}`（指定了模型才展开成 `-m <model>`）。任务内容一律写入标准输入后关闭；Codex 模板里的 `-` 是字面量，表示从标准输入读。
 - 可执行文件的查找顺序：登记表中的绝对路径 → 用户登录 shell 的 `PATH`（从 `zsh -lc 'command -v …'` 取得）。
 
@@ -68,17 +69,22 @@
 - 不设置 `--model` 时使用各 Agent 自己的默认模型。
 - 退出码非 0 且没有 `final`：状态记为 `failed`，`error` 取原始日志最后 2000 个字符。
 
-## 3. MCP 注册
+## 3. MCP 挂载与注册
 
-主 Agent 和子 Agent 都需要能访问 `micod mcp`。设置界面提供“注册到 Agent”的入口：先显示将要执行的命令，用户确认后才执行，并且可以撤销。
+micod 启动的 Agent 进程默认临时挂上 `micod mcp`，不写各 Agent 的全局配置：会话页发消息、新建会话，以及还能继续委派的子任务（深度小于嵌套上限）。命名会话不挂。挂载方式写在登记表的 `mcp`（追加的参数，Codex 放在末尾的 `-` 之前）和 `mcp_env`（追加的环境变量）中，占位符 `{micod}` 为 micod 可执行文件（App 内是 `Contents/Helpers/micod`，命令行进程是自身），`{instructions}` 为一段固定说明，`{instructions_file}` 为写有该说明的 `session-instructions.md`。替换时转义反斜杠、引号和换行，以便放进 JSON 或 TOML 字符串。
 
-| Agent | 注册命令（已核对帮助文本；M0 测试只用临时加载，未写入全局配置） | 临时加载（测试用） |
+固定说明告诉 Agent：本会话由 micod 启动，需要其他 Agent 参与时用 micod 的工具，不用 `~/.agents/delegation` 指南里的 `*-worker` 脚本。用户全局规则会把委派引向这些脚本，M0 验收时不加说明的 Claude 改用了 `codex-worker`。
+
+| Agent | micod 启动时临时挂载（2026-12-12 实测） | 注册到全局配置（设置界面，用户确认后执行） |
 |---|---|---|
-| Claude Code | `claude mcp add --scope user micod -- <micod 路径> mcp` | `claude --mcp-config <file.json>`（`{"mcpServers":{"micod":{"command":…,"args":["mcp"]}}}`） |
-| Codex | `codex mcp add micod -- <micod 路径> mcp` | `codex exec -c 'mcp_servers.micod.command="…"' -c 'mcp_servers.micod.args=["mcp"]'` |
-| OpenCode | `opencode mcp add --global micod -- <micod 路径> mcp` | 环境变量 `OPENCODE_CONFIG=<file.json>`（`{"mcp":{"micod":{"type":"local","command":[…,"mcp"]}}}`，与全局配置合并） |
-| Antigravity | `agy mcp add micod <micod 路径> mcp` | 待实测 |
+| Claude Code | `--mcp-config '{"mcpServers":{"micod":{"command":…,"args":["mcp"]}}}' --append-system-prompt-file <说明文件>` | `claude mcp add --scope user micod -- <micod 路径> mcp` |
+| Codex | `-c 'mcp_servers.micod.command="…"' -c 'mcp_servers.micod.args=["mcp"]' -c 'developer_instructions="…"'`（0.177 标注 `-c` 已弃用，但仍生效） | `codex mcp add micod -- <micod 路径> mcp` |
+| OpenCode | 环境变量 `OPENCODE_CONFIG_CONTENT='{"mcp":{"servers":{"micod":{"type":"local","command":[…,"mcp"]}}},"instructions":[<说明文件>]}'`，与全局配置合并 | `opencode mcp add --global micod -- <micod 路径> mcp` |
+| Antigravity | 待实测 | `agy mcp add micod <micod 路径> mcp` |
 
+- 实测：Claude Code 与 OpenCode 真实运行时都能看到 micod 的 6 个工具和说明；Codex 用 `codex -c … mcp list` 确认配置生效，真实运行待额度恢复后实测。OpenCode 2.x 的 `mcp add` 写入 `mcp.servers.<name>`，micod 用同样的结构；`opencode mcp list` 看不到环境变量和项目里的配置，要用 `run --standalone` 验证。
+- Claude Code 默认开启 `--system-prompt-snapshot`：记录会话首轮的系统提示，之后续接时原样发送。因此在终端里开始、再到 micod 续聊的 Claude 会话能用 micod 的工具，但收不到这段说明；在 micod 里新建的会话不受影响。
+- 只有希望终端里直接启动的会话也能委派时，才需要注册到全局配置：设置界面先显示将要执行的命令，用户确认后才执行，并且可以撤销。
 - MCP 子进程的环境变量：Claude Code 和 OpenCode 把自身环境原样传给 MCP 子进程；Codex 只传白名单（`HOME`、`PATH`、`SHELL`、`TMPDIR`、`USER` 等），其他变量需要在该服务的配置里写 `env_vars = [...]`。因此 `micod mcp` 识别嵌套调用不依赖 `MICOD_*` 环境变量，见 [DELEGATION_SPEC.md §7](DELEGATION_SPEC.md)。
 - 三家都会先发 `server/discover`（2026-07-28 新协议的探测），收到 -32601 后回落到 `initialize`。
 - 阻塞时长：Codex 的 MCP 工具调用超过 300 秒报超时；Claude Code、OpenCode 阻塞 590 秒正常返回。`wait` 的上限据此定为 280 秒。

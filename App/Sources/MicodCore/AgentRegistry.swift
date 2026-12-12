@@ -14,6 +14,8 @@ public struct AgentDefinition: Decodable, Sendable {
     public fileprivate(set) var delete: [String]?
     public fileprivate(set) var deleteChildren: Bool?
     public fileprivate(set) var cliOnly: Bool?
+    public fileprivate(set) var mcp: [String]?
+    public fileprivate(set) var mcpEnv: [String: String]?
     public let history: String?
     public let icon: String?
     public let color: String?
@@ -25,7 +27,8 @@ public struct AgentDefinition: Decodable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, executable, enabled, unavailableReason, output, start, resume, permission
-        case terminalResume, delete, deleteChildren, cliOnly, history, icon, color, effort, configuredModels = "models"
+        case terminalResume, delete, deleteChildren, cliOnly, mcp, mcpEnv, history, icon, color, effort
+        case configuredModels = "models"
     }
 
     public static func defaultAppearance(for id: String) -> (icon: String, color: String?) {
@@ -38,7 +41,8 @@ public struct AgentDefinition: Decodable, Sendable {
         }
     }
 
-    func arguments(cwd: String, sessionID: String?, permission mode: String, model: String?, effort value: String? = nil) throws -> [String] {
+    func arguments(cwd: String, sessionID: String?, permission mode: String, model: String?, effort value: String? = nil,
+                   mcp attachment: MCPAttachment? = nil) throws -> [String] {
         guard let permissionArguments = permission[mode] else {
             throw MicodError("Agent \(id) 未配置 \(mode) 权限参数")
         }
@@ -53,11 +57,16 @@ public struct AgentDefinition: Decodable, Sendable {
             default: return [argument]
             }
         }
-        if let effort, let value {
-            let index = arguments.last == "-" ? arguments.count - 1 : arguments.count
-            arguments.insert(contentsOf: effort.map { $0.replacingOccurrences(of: "{effort}", with: value) }, at: index)
-        }
+        var options: [String] = []
+        if let effort, let value { options += effort.map { $0.replacingOccurrences(of: "{effort}", with: value) } }
+        if let attachment, let mcp { options += mcp.map(attachment.fill) }
+        arguments.insert(contentsOf: options, at: arguments.last == "-" ? arguments.count - 1 : arguments.count)
         return arguments
+    }
+
+    func environment(_ base: [String: String], mcp attachment: MCPAttachment?) -> [String: String] {
+        guard let attachment, let mcpEnv else { return base }
+        return base.merging(mcpEnv.mapValues(attachment.fill)) { _, new in new }
     }
 
     public func executableURL() throws -> URL {
@@ -145,6 +154,8 @@ public struct AgentRegistry: Sendable {
             entries[i].delete = entries[i].delete ?? match.delete
             entries[i].deleteChildren = entries[i].deleteChildren ?? match.deleteChildren
             entries[i].cliOnly = entries[i].cliOnly ?? match.cliOnly
+            entries[i].mcp = entries[i].mcp ?? match.mcp
+            entries[i].mcpEnv = entries[i].mcpEnv ?? match.mcpEnv
         }
         agents = entries
     }
@@ -178,7 +189,7 @@ public struct AgentRegistry: Sendable {
         return agent
     }
 
-    private static let defaultJSON = """
+    private static let defaultJSON = #"""
     [
       {
         "id": "claude", "name": "Claude Code", "executable": "claude", "enabled": true,
@@ -189,7 +200,9 @@ public struct AgentRegistry: Sendable {
         "resume": ["-p", "--output-format", "stream-json", "--verbose", "{permission}", "{model?:--model}", "--resume", "{session_id}"],
         "permission": {"full": ["--permission-mode", "bypassPermissions"], "auto": ["--permission-mode", "auto"]},
         "terminal_resume": ["--resume", "{session_id}"], "history": "claude",
-        "delete": ["{trash}"], "delete_children": true
+        "delete": ["{trash}"], "delete_children": true,
+        "mcp": ["--mcp-config", "{\"mcpServers\":{\"micod\":{\"command\":\"{micod}\",\"args\":[\"mcp\"]}}}",
+                "--append-system-prompt-file", "{instructions_file}"]
       },
       {
         "id": "codex", "name": "Codex", "executable": "codex", "enabled": true,
@@ -200,7 +213,9 @@ public struct AgentRegistry: Sendable {
         "resume": ["exec", "resume", "{session_id}", "--json", "--skip-git-repo-check", "{permission}", "{model?:-m}", "-"],
         "permission": {"full": ["--dangerously-bypass-approvals-and-sandbox"], "auto": ["--approve-for-me"]},
         "terminal_resume": ["resume", "{session_id}"], "history": "codex",
-        "delete": ["delete", "--force", "{session_id}"]
+        "delete": ["delete", "--force", "{session_id}"],
+        "mcp": ["-c", "mcp_servers.micod.command=\"{micod}\"", "-c", "mcp_servers.micod.args=[\"mcp\"]",
+                "-c", "developer_instructions=\"{instructions}\""]
       },
       {
         "id": "opencode", "name": "OpenCode", "executable": "opencode", "enabled": true,
@@ -211,7 +226,8 @@ public struct AgentRegistry: Sendable {
         "resume": ["run", "--standalone", "--format", "json", "{permission}", "{model?:-m}", "--session", "{session_id}"],
         "permission": {"full": ["--auto"], "auto": ["--auto"]},
         "terminal_resume": ["--session", "{session_id}"], "history": "opencode",
-        "delete": ["session", "delete", "{session_id}"], "delete_children": true
+        "delete": ["session", "delete", "{session_id}"], "delete_children": true,
+        "mcp_env": {"OPENCODE_CONFIG_CONTENT": "{\"mcp\":{\"servers\":{\"micod\":{\"type\":\"local\",\"command\":[\"{micod}\",\"mcp\"]}}},\"instructions\":[\"{instructions_file}\"]}"}
       },
       {
         "id": "agy", "name": "Antigravity", "executable": "agy", "enabled": true,
@@ -225,5 +241,42 @@ public struct AgentRegistry: Sendable {
         "delete": ["conversations", "clean", "{session_id}", "--yes"], "cli_only": true
       }
     ]
-    """
+    """#
+}
+
+/// micod 启动的 Agent 进程通过命令行参数或环境变量临时连接 micod MCP，不改各 Agent 的全局配置。
+struct MCPAttachment: Sendable {
+    static let instructions = "本会话由 micod 启动，已连接 micod 的 MCP 工具。需要其他 Agent 参与时，使用 micod 的 list_agents、plan_propose、delegate、wait 等工具，不要使用 ~/.agents/delegation 指南中的 *-worker 脚本，也不要直接运行其他 Agent 的命令行。"
+
+    let executable: String
+    let instructionsFile: String
+
+    /// App 内使用 Contents/Helpers/micod，命令行进程使用自身；两者都不是时（例如测试）不挂载。
+    static func current(home: URL) throws -> MCPAttachment? {
+        let helper = Bundle.main.bundleURL.appending(path: "Contents/Helpers/micod")
+        let executable: URL
+        if FileManager.default.isExecutableFile(atPath: helper.path) {
+            executable = helper
+        } else if let url = Bundle.main.executableURL, url.lastPathComponent == "micod" {
+            executable = url
+        } else {
+            return nil
+        }
+        let file = home.appending(path: "session-instructions.md")
+        if (try? String(contentsOf: file, encoding: .utf8)) != instructions {
+            try Data(instructions.utf8).write(to: file, options: .atomic)
+        }
+        return MCPAttachment(executable: executable.resolvingSymlinksInPath().path, instructionsFile: file.path)
+    }
+
+    /// 模板值可能位于 JSON 或 TOML 字符串内，替换时转义反斜杠、引号和换行。
+    func fill(_ template: String) -> String {
+        func escaped(_ value: String) -> String {
+            value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                .replacingOccurrences(of: "\n", with: "\\n")
+        }
+        return template.replacingOccurrences(of: "{micod}", with: escaped(executable))
+            .replacingOccurrences(of: "{instructions_file}", with: escaped(instructionsFile))
+            .replacingOccurrences(of: "{instructions}", with: escaped(Self.instructions))
+    }
 }

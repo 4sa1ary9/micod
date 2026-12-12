@@ -96,7 +96,7 @@ queued ──► running ──► done
 
   这些变量供子 Agent 在 shell 里直接运行 `micod delegate` 等命令时识别上下文。`micod mcp` 不能只靠它们：Codex 只把白名单内的环境变量传给 MCP 子进程（M0 实测），所以 `micod mcp` 按 §7 的会话 ID 反查任务来识别嵌套。
   `delegate` 遇到以下情况直接返回错误并说明原因：新任务深度超过上限（默认 2，主 Agent 深度为 0）；调用方是子 Agent，且目标 Agent 与它相同。
-- 子 Agent 要能嵌套调用，它的进程里需要有 `micod mcp`。注册方式见 [AGENT_INTEGRATION.md §3](AGENT_INTEGRATION.md)。
+- 子 Agent 要能嵌套调用，它的进程里需要有 `micod mcp`。Runner 对深度小于嵌套上限的子任务临时挂上 micod MCP，到达上限的子任务不挂，方式见 [AGENT_INTEGRATION.md §3](AGENT_INTEGRATION.md)。
 
 ## 7. 链路与父会话识别
 
