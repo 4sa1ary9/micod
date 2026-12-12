@@ -2,7 +2,7 @@
 
 > 规定 Agent 登记表、无头运行方式、MCP 注册、原生会话存储的解析与工作区归类。调用协议见 [DELEGATION_SPEC.md](DELEGATION_SPEC.md)。
 >
-> 本文的命令参数于 2026-12-11 在开发机上用 `--help` 核实，2026-12-12 M0 实际运行确认（Claude Code 2.1.345、codex-cli 0.177.1、opencode 2.5.1；agy 1.5.29 当前无额度，只核对了帮助文本）。实测细节和样本字段见 [OPEN_SOURCE_REFERENCES.md §4](OPEN_SOURCE_REFERENCES.md)。
+> 本文的命令参数于 2026-12-11 在开发机上用 `--help` 核实，2026-12-12 M0 实际运行确认，会话存储格式于同日 M1 核对（Claude Code 2.1.345、codex-cli 0.177.1、opencode 2.5.1；agy 1.5.29 当前无额度，只核对了帮助文本）。实测细节和样本字段见 [OPEN_SOURCE_REFERENCES.md §4](OPEN_SOURCE_REFERENCES.md)。
 
 ## 1. 登记表 `agents.json`
 
@@ -84,27 +84,40 @@
 
 ## 4. 会话索引器
 
-只读访问原生存储。SQLite 来源以 `mode=ro` 打开，不加写锁；文件来源按修改时间增量读取。
+只读访问原生存储。SQLite 来源以 `file:<路径>?mode=ro` 的 URI 打开，不加写锁，每轮同步用完即关；文件来源按修改时间和大小判断是否变化。以下规则于 2026-12-12 M1 按开发机上的真实存储核对。
 
 | Agent | 来源 | 会话 ID | 工作目录 | 标题 | 父子关系 |
 |---|---|---|---|---|---|
-| Claude Code | `~/.claude/projects/<编码路径>/<id>.jsonl` | 文件名，或行内的 `sessionId` | 行内的 `cwd` | 首条用户消息（截断） | `<id>/subagents/agent-*.jsonl` |
-| Codex | `~/.codex/sessions/年/月/日/rollout-*.jsonl`；元数据优先取 `~/.codex/state_5.sqlite` 的 `threads` 表 | `threads.id` | `threads.cwd` | `threads.title` 或 `first_user_message` | `threads.attached_thread_parent_id` |
-| OpenCode | `~/.local/share/opencode/opencode.db`：`session_v2` 表，消息在 `session_message`、`session_part` 表 | `session_v2.id` | `directory` | `title` | `parent_id` |
-| Antigravity | 两处、结构相同，都要读：`~/.gemini/antigravity/conversation_summaries.db`（桌面应用和 IDE，开发机上有 109 条）和 `~/.gemini/antigravity-cli/conversation_summaries.db`（`agy` 命令行，8 条），均为 `conversation_summaries` 表 | `conversation_id` | `workspace_uris`（`file://` URI 列表） | `title` | `parent_conversation_id` |
+| Claude Code | `~/.claude/projects/<编码路径>/<id>.jsonl` | 文件名 | 文件中第一个非空 `cwd` | 最后一条 `custom-title` > 最后一条 `summary` > 首条用户消息首行（截断 80 字） | 子代理在 `<id>/subagents/agent-<agentId>.jsonl`，ID 记为 `<id>/<agentId>`，标题取同名 `.meta.json` 的 `description` |
+| Codex | `~/.codex/state_5.sqlite` 的 `threads` 表 + `rollout_path` 指向的 JSONL | `threads.id` | `threads.cwd` | `name` > `title` > `first_user_message` | `source` 为 JSON 时取 `subagent.thread_spawn.parent_thread_id`，否则取 `attached_thread_parent_id` |
+| OpenCode | `~/.local/share/opencode/opencode.db`：`session_v2`、`session_message`、`session_part` 三张表 | `session_v2.id` | `directory` | `title` | `parent_id` |
+| Antigravity | `~/.gemini/antigravity/conversation_summaries.db`（桌面应用和 IDE）和 `~/.gemini/antigravity-cli/conversation_summaries.db`（`agy` 命令行），都是 `conversation_summaries` 表 | `conversation_id` | `workspace_uris`（JSON 数组的 `file://` URI）的第一个 | `title`，为空取 `preview` 首行 | `parent_conversation_id`（空串表示无） |
 
-- Claude Code 桌面应用和 Codex 桌面应用的会话与命令行共用上述存储，不需要单独处理。
-- 数据库文件名里带的版本号（如 `state_5`）一旦变化，索引器要按“文件不存在”处理：在设置里显示“该 Agent 的存储格式已变化”，同时不影响其他 Agent。
-- Antigravity 的对话正文在上述两个目录各自的 `conversations/<id>.db` 中，以 protobuf 存储，第一版不解析，阅读视图只显示元数据和“在终端继续”。需要时可以参考 Codeg 的 `codeg-history/src/parsers/antigravity`（Apache-2.0）。
-- 统一消息模型：`role`（user / assistant / tool）、`kind`（text / tool_call / tool_result / thinking）、`text`、`ts`。工具调用只保留名称和简短参数摘要，工具结果截断到 4000 个字符，以免索引膨胀。
-- 解析失败的会话只跳过该条，并在设置的“索引状态”里计数，不中断整体索引。
-- 每个解析器配一份精简的真实样本 fixture（去除个人内容后放进 `App/Tests/MicodCoreTests/Fixtures/`）。
+- 会话在 micod 中的 ID 为 `<agent>:<原生 ID>`，agent 取登记表的 id（Antigravity 为 `agy`）。
+- Claude Code 和 Codex 的桌面应用与命令行共用上述存储，不需要单独处理。
+- Claude 被续接或分叉出的会话会复制子代理记录，agentId 会重复，所以子代理的原生 ID 带上父会话 ID。
+- 统一消息模型：`role`（user / assistant / tool）、`kind`（text / tool_call / tool_result / thinking）、`text`、`ts`。工具调用只保留名称和简短参数摘要（优先取 command、cmd、file_path、path、pattern、query、description，截断 200 字），工具结果截断到 4000 个字符，以免索引膨胀。
+- 各家消息的取舍：
+  - **Claude**：只看 `type` 为 user / assistant 的行；跳过 `isMeta`、主会话文件中的 `isSidechain` 行，以及以 `<command-name>`、`<command-message>`、`<local-command-` 开头的用户行；空的 thinking（真实数据中常见，只有签名）不入库。体积很大的 `attachment`、`api-request` 行先按顶层 `type` 字段预判，不做 JSON 解码。
+  - **Codex**：只看 `response_item` 行。用户消息按 `internal_chat_message_metadata_passthrough.content_item_kinds` 只保留 `user.text` 段；没有该字段的旧数据，跳过 AGENTS.md、环境上下文、权限说明等段。`reasoning` 只取 `summary` 文本（只有加密内容时跳过）。`function_call` / `custom_tool_call` 为工具调用，对应的 `*_output` 为工具结果。子代理之间的 `agent_message` 是加密的，跳过。
+  - **OpenCode**：`session_message` 中 type 为 user 的取 `data.text`；assistant 的正文在 `session_part`：`text`、`reasoning`、`tool`（`state.input` 为调用，`state.content` 或 `state.output` 为结果）。`synthetic`、`system`、`idle` 类型跳过。
+  - **Antigravity**：只取元数据。桌面应用未运行时，库是 WAL 格式但没有 `-shm` / `-wal` 文件，`mode=ro` 打开会报 SQLITE_CANTOPEN，此时改用 `immutable=1` 打开。对话正文在两个目录各自的 `conversations/<id>.db` 中，以 protobuf 存储，第一版不解析；需要时可以参考 Codeg 的 `codeg-history/src/parsers/antigravity`（Apache-2.0）。
+- 存储文件不存在：视为未安装该 Agent，不算错误。文件存在但表或列不存在（例如文件名里的版本号 `state_5` 变了）：在设置的“索引”页显示“该 Agent 的存储格式已变化”，不影响其他 Agent。
+- 单个会话解析失败只跳过该条，并在“索引”页计数，不中断整体索引。来源中已不存在的会话从索引中删除。
+- 每个解析器配一份精简的真实样本 fixture（去除个人内容），放在 `App/Tests/MicodCoreTests/Fixtures/stores/`。
 
 ## 5. 增量同步
 
-- 应用运行时用 FSEvents 监听：`~/.claude/projects`、`~/.codex/sessions`、`~/.codex/state_5.sqlite*`、`~/.local/share/opencode/opencode.db*`、`~/.gemini/antigravity/conversation_summaries.db*`、`~/.gemini/antigravity-cli/conversation_summaries.db*`。事件做 2 秒防抖后增量处理。
-- 每个来源记录上次处理到的位置：文件来源记 `(路径, 修改时间, 已读字节数)`，SQLite 来源记各表的最大更新时间。
-- 应用启动时补扫一次。`micod index` 命令可以手动全量或增量索引。
+- 应用运行时用 FSEvents 监听：`~/.claude/projects`、`~/.codex/sessions`，以及 `state_5.sqlite`、`opencode.db`、两个 `conversation_summaries.db` 所在目录中这些库文件及其 `-wal` / `-shm` 的变化。事件做 2 秒防抖后增量处理。
+- 增量判断：
+  - JSONL 文件记录 `(路径, 修改时间, 大小)`，有变化就整文件重新解析，替换该会话的消息。不按字节偏移追加解析：标题、cwd 可能出现在文件任意位置，整文件重解析更简单，速度也足够。
+  - Codex 每轮读取整张 `threads` 表（只有元数据，很快），rollout 文件按上一条判断。
+  - OpenCode 按会话的 `time_updated` 是否比已索引的新来判断。
+  - Antigravity 每轮读取元数据。
+- 每个会话的写入单独成一个事务，避免长时间阻塞 `run-task` 进程的写入。一轮同步结束后，如果有变化，只发一次 `app.micod.changed`。
+- 实测：开发机首轮全量索引约 10 秒（Claude 147、Codex 210、OpenCode 15、Antigravity 109 个会话，共 3 万条消息），无变化的增量轮次低于 0.1 秒。
+- 应用启动时补扫一次。`micod index [--full]` 命令可以手动增量或全量索引。
+- 全文搜索使用 FTS5 的 `trigram` 分词（unicode61 不切中文）。查询不足 3 个字符时，trigram 无法匹配，改为对正文做 `instr` 扫描。
 
 ## 6. 工作区归类
 

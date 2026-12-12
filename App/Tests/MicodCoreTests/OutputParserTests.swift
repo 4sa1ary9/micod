@@ -65,6 +65,6 @@ private func parseFixture(_ name: String, format: String) throws -> [OutputEvent
 }
 
 private func fixtureLines(_ name: String) throws -> [Substring] {
-    let url = try #require(Bundle.module.url(forResource: name, withExtension: "jsonl", subdirectory: "Fixtures"))
+    let url = try #require(Bundle.module.url(forResource: name, withExtension: "jsonl", subdirectory: "Fixtures/headless"))
     return try String(contentsOf: url, encoding: .utf8).split(whereSeparator: \.isNewline)
 }

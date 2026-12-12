@@ -123,10 +123,12 @@ queued ──► running ──► done
 workspace(id, name, roots_json, git_remotes_json, created_at)
 session(id TEXT PRIMARY KEY,            -- "<agent>:<native_id>"
         agent, native_id, workspace_id, cwd, title,
-        started_at, updated_at, origin,  -- indexed | launched
-        parent_session_id, source_path)
+        started_at, updated_at, origin,  -- indexed | launched；时间为 Unix 秒
+        parent_session_id, source_path, message_count)
+session_file_position(session_id, path, modified_at, size, meta_modified_at, meta_size)  -- 增量位置
+session_index_status(agent, session_count, failure_count, synced_at, storage_error)
 message(session_id, seq, role, kind, text, ts)        -- kind: text | tool_call | tool_result | thinking
-message_fts USING fts5(text, content='message')
+message_fts USING fts5(text, content='message', tokenize='trigram')
 chain(id, workspace_id, title, root_session_id, root_agent, cwd, created_at, updated_at)
 plan(id, chain_id, version, mode, status, goal, nodes_json, user_note, created_at, decided_at)
 task(id, chain_id, parent_task_id, parent_session_id, agent, model, effort,

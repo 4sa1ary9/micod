@@ -125,7 +125,7 @@ private func fakeAgent(in home: TestHome, missing: Bool = false) throws -> [Stri
         try code.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
     }
-    let fixtures = try #require(Bundle.module.resourceURL).appending(path: "Fixtures")
+    let fixtures = try #require(Bundle.module.resourceURL).appending(path: "Fixtures/headless")
     return ["MICOD_HOME": home.url.path, "MICOD_TEST_FIXTURES": fixtures.path]
 }
 

@@ -10,8 +10,23 @@ struct MicodCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "micod",
         abstract: "在 Agent 之间委派任务。",
-        subcommands: [MCPCommand.self, DelegateCommand.self, WaitCommand.self, RunTaskCommand.self]
+        subcommands: [MCPCommand.self, DelegateCommand.self, WaitCommand.self, RunTaskCommand.self, IndexCommand.self]
     )
+}
+
+struct IndexCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "index", abstract: "同步 Agent 的历史会话。")
+
+    @Flag(name: .long, help: "重新读取所有会话。") var full = false
+
+    func run() throws {
+        let library = try SessionLibrary()
+        for summary in try SessionIndexer(library: library).sync(full: full) {
+            let status = summary.status
+            print("\(status.agent)  会话 \(status.sessionCount)  更新 \(summary.updatedCount)  解析失败 \(status.failureCount)")
+            if let error = status.storageError { print("  存储错误 \(error)") }
+        }
+    }
 }
 
 struct DelegateCommand: AsyncParsableCommand {

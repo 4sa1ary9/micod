@@ -180,6 +180,72 @@ struct TaskStore: Sendable {
                 );
                 """)
         }
+        migrator.registerMigration("m1") { db in
+            try db.execute(sql: """
+                CREATE TABLE workspace (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    name TEXT NOT NULL,
+                    roots_json TEXT NOT NULL,
+                    git_remotes_json TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE session (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    agent TEXT NOT NULL,
+                    native_id TEXT NOT NULL,
+                    workspace_id TEXT REFERENCES workspace(id) ON DELETE SET NULL,
+                    cwd TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    started_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    origin TEXT NOT NULL,
+                    parent_session_id TEXT,
+                    source_path TEXT NOT NULL,
+                    message_count INTEGER NOT NULL
+                );
+                CREATE INDEX session_agent ON session(agent);
+                CREATE INDEX session_workspace ON session(workspace_id);
+                CREATE INDEX session_parent_updated ON session(parent_session_id, updated_at DESC);
+                CREATE TABLE message (
+                    session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE,
+                    seq INTEGER NOT NULL,
+                    role TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    ts REAL NOT NULL,
+                    PRIMARY KEY (session_id, seq)
+                );
+                CREATE VIRTUAL TABLE message_fts USING fts5(
+                    text, content='message', content_rowid='rowid', tokenize='trigram'
+                );
+                CREATE TRIGGER message_insert AFTER INSERT ON message BEGIN
+                    INSERT INTO message_fts(rowid, text) VALUES (new.rowid, new.text);
+                END;
+                CREATE TRIGGER message_delete AFTER DELETE ON message BEGIN
+                    INSERT INTO message_fts(message_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+                END;
+                CREATE TRIGGER message_update AFTER UPDATE ON message BEGIN
+                    INSERT INTO message_fts(message_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+                    INSERT INTO message_fts(rowid, text) VALUES (new.rowid, new.text);
+                END;
+                CREATE TABLE session_file_position (
+                    session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE,
+                    path TEXT NOT NULL,
+                    modified_at REAL NOT NULL,
+                    size INTEGER NOT NULL,
+                    meta_modified_at REAL,
+                    meta_size INTEGER,
+                    PRIMARY KEY (session_id, path)
+                );
+                CREATE TABLE session_index_status (
+                    agent TEXT PRIMARY KEY NOT NULL,
+                    session_count INTEGER NOT NULL,
+                    failure_count INTEGER NOT NULL,
+                    synced_at REAL NOT NULL,
+                    storage_error TEXT
+                );
+                """)
+        }
         return migrator
     }
 }
