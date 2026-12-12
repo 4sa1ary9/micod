@@ -350,9 +350,7 @@ struct ChainCanvas<Content: View>: View {
 extension ChainDetail {
     func sessionID(for nodeID: String?) -> String? {
         if let nodeID {
-            guard let node = nodes.first(where: { $0.id == nodeID }),
-                  let id = node.rounds.compactMap(\.childSessionId).last else { return nil }
-            return "\(node.agent):\(id)"
+            return nodes.first { $0.id == nodeID }?.sessionID
         }
         guard let rootAgent, let rootSessionID else { return nil }
         return "\(rootAgent):\(rootSessionID)"

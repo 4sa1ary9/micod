@@ -44,7 +44,7 @@ public struct SessionIndexer: Sendable {
     }
 
     @discardableResult
-    public func sync(full: Bool = false) throws -> [SessionIndexSummary] {
+    public func sync(full: Bool = false, only agentID: String? = nil) throws -> [SessionIndexSummary] {
         try library.withIndexLock {
             var changed = false
             defer { if changed { notify_post("app.micod.changed") } }
@@ -58,7 +58,7 @@ public struct SessionIndexer: Sendable {
                 ("opencode", sources.readOpenCode), ("agy", sources.readAntigravity),
             ]
             var summaries: [SessionIndexSummary] = []
-            for (agent, read) in readers {
+            for (agent, read) in readers where agentID == nil || agent == agentID {
                 var run = try AgentSessionSync(agent: agent, store: store, matcher: matcher, launched: launched, full: full)
                 defer { changed = changed || run.updated > 0 || run.removed > 0 }
                 try read(&run)

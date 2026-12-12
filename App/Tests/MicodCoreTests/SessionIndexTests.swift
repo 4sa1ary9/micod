@@ -280,3 +280,19 @@ private struct FixtureIndex {
     #expect(try fixture.library.messages(sessionID: session.id).count == session.messageCount)
     #expect(try fixture.library.indexStatus().first { $0.agent == "agy" }?.storageError == "该 Agent 的存储格式已变化")
 }
+
+@Test func hiddenSessionSurvivesReindexAndCanBeRestored() throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let fixture = try FixtureIndex(home)
+    _ = try fixture.sync()
+    let library = fixture.library
+    let id = FixtureIndex.claudeID
+    try library.setHidden(true, id: id)
+    try fixture.indexer.sync(full: true)
+    #expect(try library.hiddenSessions().map(\.id) == [id])
+    #expect(try !library.search("列出当前").contains { $0.sessionID == id })
+    #expect(try !library.search("列出").contains { $0.sessionID == id })
+    try library.setHidden(false, id: id)
+    #expect(try library.search("列出当前").contains { $0.sessionID == id })
+}

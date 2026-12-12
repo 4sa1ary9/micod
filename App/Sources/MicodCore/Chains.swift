@@ -45,6 +45,10 @@ public struct ChainNode: Identifiable, Sendable {
     public let rounds: [TaskRecord]
     public let deviation: Deviation?
 
+    public var sessionID: String? {
+        rounds.reversed().compactMap(\.childSessionId).first.map { "\(agent):\($0)" }
+    }
+
     public var status: TaskStatus { rounds[rounds.count - 1].status }
 }
 

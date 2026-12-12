@@ -129,6 +129,7 @@ session_file_position(session_id, path, modified_at, size, meta_modified_at, met
 session_index_status(agent, session_count, failure_count, synced_at, storage_error)
 message(session_id, seq, role, kind, text, ts)        -- kind: text | tool_call | tool_result | thinking
 message_fts USING fts5(text, content='message', tokenize='trigram')
+hidden_session(session_id TEXT PRIMARY KEY)  -- 仅在 micod 隐藏，重建索引时保留
 chain(id, workspace_id, title, root_session_id, root_agent, cwd, created_at, updated_at)
 plan(id, chain_id, version, title, mode, status, goal, nodes_json, user_note, created_at, decided_at)
      -- status: pending | confirmed | rejected | superseded；同链路再次提交时旧的 pending 改为 superseded

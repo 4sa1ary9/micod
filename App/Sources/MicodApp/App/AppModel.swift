@@ -47,6 +47,10 @@ final class AppModel {
     private(set) var isLoadingSession = false
     private(set) var isEditingWorkspaces = false
     private(set) var isUpdatingRegistry = false
+    var settingsWorkspaceID: String?
+    var hiddenSessions: [Session] = []
+    var deletingSession: Session?
+    private(set) var deletingID: String?
     var showSuggestions = false
     var settingsTab: SettingsTab = .general
     var searchFocusRequest = 0
@@ -314,6 +318,62 @@ final class AppModel {
         }
     }
 
+    func openOrchestration(_ group: SessionGroup) {
+        UserDefaults.standard.set(true, forKey: "showOrchestration")
+        terminals[group.root.id]?.isShowing = false
+        openSession(group.root.id)
+    }
+
+    func canDelete(_ session: Session) -> Bool {
+        guard deletingID == nil, let agent = agents[session.agent],
+              agent.deletionUnavailable(session) == nil else { return false }
+        return !sessionGroups.values.joined().flatMap(\.sessions).contains { item in
+            (item.id == session.id || agent.deleteChildren == true && item.parentSessionID == session.id)
+                && (delegated(item) || drafts[item.id]?.running != nil || terminals[item.id]?.isRunning == true)
+        }
+    }
+
+    func changeVisibility(_ session: Session, hidden: Bool, delete: Bool = false) {
+        guard let library else { return }
+        let agent = agents[session.agent]
+        if delete {
+            guard canDelete(session) else { return }
+            deletingID = session.id
+        }
+        let sources = sources
+        let visible = sessionGroups.values.joined().filter { group in
+            group.sessions.contains { $0.id == session.id }
+        }.first.map { group in
+            (sessionGroups[group.root.session.workspaceID] ?? []).flatMap(\.sessions)
+        } ?? []
+        let index = visible.firstIndex(of: session) ?? 0
+        Task {
+            defer {
+                if delete { deletingID = nil }
+                refresh()
+            }
+            do {
+                let remaining = try await Task.detached {
+                    if delete, let agent {
+                        try agent.deleteSession(session, sources: sources)
+                        try SessionIndexer(library: library, sources: sources).sync(only: session.agent)
+                    } else {
+                        try library.setHidden(hidden, id: session.id)
+                    }
+                    return try library.sessionGroups().values.joined().flatMap(\.sessions).map(\.id)
+                }.value
+                if let sessionID, !remaining.contains(sessionID) {
+                    let adjacent = (Array(visible.dropFirst(index + 1)) + visible.prefix(index).reversed())
+                        .first { remaining.contains($0.id) }
+                    openSession(adjacent?.id ?? remaining.first)
+                }
+            } catch {
+                if delete { requestSync() }
+                report(error)
+            }
+        }
+    }
+
     func suggestedRoots() async throws -> [SuggestedRoot] {
         guard let library else { return [] }
         return try await Task.detached(priority: .userInitiated) {
@@ -374,7 +434,7 @@ final class AppModel {
         refreshTask?.cancel()
         refreshTask = Task {
             do {
-                let (workspaces, statuses, installed, groups) = try await Task.detached(priority: .userInitiated) {
+                let (workspaces, statuses, installed, groups, hidden) = try await Task.detached(priority: .userInitiated) {
                     let paths = [
                         "claude": [sources.claudeProjects], "codex": [sources.codexState],
                         "opencode": [sources.openCode], "agy": [sources.antigravityDesktop, sources.antigravityCLI],
@@ -382,11 +442,13 @@ final class AppModel {
                     let installed = Set(paths.compactMap { id, urls in
                         urls.contains { FileManager.default.fileExists(atPath: $0.path) } ? id : nil
                     })
-                    return (try library.workspaces(), try library.indexStatus(), installed, try library.sessionGroups())
+                    return (try library.workspaces(), try library.indexStatus(), installed, try library.sessionGroups(),
+                            try library.hiddenSessions())
                 }.value
                 guard !Task.isCancelled else { return }
                 self.statuses = Dictionary(uniqueKeysWithValues: statuses.map { ($0.agent, $0) })
                 installedAgents = installed
+                hiddenSessions = hidden
                 if sessionGroups != groups { sessionGroups = groups }
                 isLoadingGroups = false
                 applyWorkspaces(workspaces)

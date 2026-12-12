@@ -29,7 +29,10 @@ struct SettingsView: View {
 
 private struct WorkspaceSettings: View {
     let model: AppModel
-    @State private var selection: String?
+    private var selection: String? {
+        get { model.settingsWorkspaceID }
+        nonmutating set { model.settingsWorkspaceID = newValue }
+    }
     @State private var deleting: Workspace?
     @State private var showSuggestions = false
     @State private var error: String?
@@ -39,7 +42,7 @@ private struct WorkspaceSettings: View {
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                List(model.workspaces, selection: $selection) { workspace in
+                List(model.workspaces, selection: Binding(get: { selection }, set: { selection = $0 })) { workspace in
                     Text(workspace.name).lineLimit(1).tag(workspace.id)
                 }
                 .listStyle(.plain)
@@ -336,6 +339,18 @@ private struct IndexSettings: View {
                         Text("未安装").foregroundStyle(.secondary)
                     }
                 }.width(min: 88, ideal: 155)
+            }
+            if !model.hiddenSessions.isEmpty {
+                Text("已移除的会话").font(.headline)
+                List(model.hiddenSessions) { session in
+                    HStack {
+                        AgentBadge(agent: session.agent, model: model, size: 16)
+                        Text(session.title).lineLimit(1)
+                        Spacer()
+                        Button("恢复") { model.changeVisibility(session, hidden: false) }
+                    }
+                }
+                .frame(maxHeight: 130)
             }
             HStack(spacing: 8) {
                 Button("重新索引") { model.requestSync(full: true) }

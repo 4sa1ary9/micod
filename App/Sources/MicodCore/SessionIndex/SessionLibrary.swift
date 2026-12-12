@@ -97,7 +97,7 @@ public struct SessionLibrary: Sendable {
     public func sessions(
         workspaceID: String? = nil, agent: String? = nil, unassignedOnly: Bool = false
     ) throws -> [Session] {
-        var sql = "SELECT * FROM session WHERE parent_session_id IS NULL"
+        var sql = "SELECT * FROM visible_session WHERE parent_session_id IS NULL"
         var arguments = StatementArguments()
         if unassignedOnly {
             sql += " AND workspace_id IS NULL"
@@ -113,12 +113,24 @@ public struct SessionLibrary: Sendable {
     }
 
     public func childSessions(of sessionID: String) throws -> [Session] {
-        try fetchSessions("SELECT * FROM session WHERE parent_session_id = ? ORDER BY updated_at DESC, id",
+        try fetchSessions("SELECT * FROM visible_session WHERE parent_session_id = ? ORDER BY updated_at DESC, id",
                           arguments: [sessionID])
     }
 
     public func session(id: String) throws -> Session? {
-        try fetchSessions("SELECT * FROM session WHERE id = ?", arguments: [id]).first
+        try fetchSessions("SELECT * FROM visible_session WHERE id = ?", arguments: [id]).first
+    }
+
+    public func hiddenSessions() throws -> [Session] {
+        try fetchSessions("SELECT * FROM session WHERE id IN (SELECT session_id FROM hidden_session) ORDER BY updated_at DESC",
+                          arguments: [])
+    }
+
+    public func setHidden(_ hidden: Bool, id: String) throws {
+        try store.write { db in
+            try db.execute(sql: hidden ? "INSERT OR IGNORE INTO hidden_session VALUES (?)"
+                                       : "DELETE FROM hidden_session WHERE session_id = ?", arguments: [id])
+        }
     }
 
     public func messages(sessionID: String) throws -> [SessionMessage] {
@@ -155,7 +167,7 @@ public struct SessionLibrary: Sendable {
             try Row.fetchAll(db, sql: """
                 WITH matches AS MATERIALIZED (
                     SELECT m.session_id, s.title, s.agent, m.seq, \(snippet) AS snippet, m.ts
-                    FROM \(source) JOIN session AS s ON s.id = m.session_id
+                    FROM \(source) JOIN visible_session AS s ON s.id = m.session_id
                     WHERE \(predicate) \(filters)
                 ), ranked AS (
                     SELECT *, row_number() OVER (PARTITION BY session_id ORDER BY ts DESC, seq DESC) AS rank

@@ -11,6 +11,9 @@ public struct AgentDefinition: Decodable, Sendable {
     public let resume: [String]
     public let permission: [String: [String]]
     public let terminalResume: [String]
+    public fileprivate(set) var delete: [String]?
+    public fileprivate(set) var deleteChildren: Bool?
+    public fileprivate(set) var cliOnly: Bool?
     public let history: String?
     public let icon: String?
     public let color: String?
@@ -22,7 +25,7 @@ public struct AgentDefinition: Decodable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, executable, enabled, unavailableReason, output, start, resume, permission
-        case terminalResume, history, icon, color, effort, configuredModels = "models"
+        case terminalResume, delete, deleteChildren, cliOnly, history, icon, color, effort, configuredModels = "models"
     }
 
     public static func defaultAppearance(for id: String) -> (icon: String, color: String?) {
@@ -139,6 +142,9 @@ public struct AgentRegistry: Sendable {
             guard let match = defaults.first(where: { $0.id == entries[i].id }) else { continue }
             entries[i].configuredModels = entries[i].configuredModels ?? match.configuredModels
             entries[i].effort = entries[i].effort ?? match.effort
+            entries[i].delete = entries[i].delete ?? match.delete
+            entries[i].deleteChildren = entries[i].deleteChildren ?? match.deleteChildren
+            entries[i].cliOnly = entries[i].cliOnly ?? match.cliOnly
         }
         agents = entries
     }
@@ -182,7 +188,8 @@ public struct AgentRegistry: Sendable {
         "start": ["-p", "--output-format", "stream-json", "--verbose", "{permission}", "{model?:--model}"],
         "resume": ["-p", "--output-format", "stream-json", "--verbose", "{permission}", "{model?:--model}", "--resume", "{session_id}"],
         "permission": {"full": ["--permission-mode", "bypassPermissions"], "auto": ["--permission-mode", "auto"]},
-        "terminal_resume": ["--resume", "{session_id}"], "history": "claude"
+        "terminal_resume": ["--resume", "{session_id}"], "history": "claude",
+        "delete": ["{trash}"], "delete_children": true
       },
       {
         "id": "codex", "name": "Codex", "executable": "codex", "enabled": true,
@@ -192,7 +199,8 @@ public struct AgentRegistry: Sendable {
         "start": ["exec", "--json", "--skip-git-repo-check", "-C", "{cwd}", "{permission}", "{model?:-m}", "-"],
         "resume": ["exec", "resume", "{session_id}", "--json", "--skip-git-repo-check", "{permission}", "{model?:-m}", "-"],
         "permission": {"full": ["--dangerously-bypass-approvals-and-sandbox"], "auto": ["--approve-for-me"]},
-        "terminal_resume": ["resume", "{session_id}"], "history": "codex"
+        "terminal_resume": ["resume", "{session_id}"], "history": "codex",
+        "delete": ["delete", "{session_id}"]
       },
       {
         "id": "opencode", "name": "OpenCode", "executable": "opencode", "enabled": true,
@@ -202,7 +210,8 @@ public struct AgentRegistry: Sendable {
         "start": ["run", "--standalone", "--format", "json", "{permission}", "{model?:-m}"],
         "resume": ["run", "--standalone", "--format", "json", "{permission}", "{model?:-m}", "--session", "{session_id}"],
         "permission": {"full": ["--auto"], "auto": ["--auto"]},
-        "terminal_resume": ["--session", "{session_id}"], "history": "opencode"
+        "terminal_resume": ["--session", "{session_id}"], "history": "opencode",
+        "delete": ["session", "delete", "{session_id}"], "delete_children": true
       },
       {
         "id": "agy", "name": "Antigravity", "executable": "agy", "enabled": true,
@@ -212,7 +221,8 @@ public struct AgentRegistry: Sendable {
         "start": ["-p", "--output-format", "stream-json", "{permission}", "{model?:--model}"],
         "resume": ["-p", "--output-format", "stream-json", "{permission}", "{model?:--model}", "--conversation", "{session_id}"],
         "permission": {"full": ["--dangerously-skip-permissions"], "auto": ["--mode", "auto"]},
-        "terminal_resume": ["--conversation", "{session_id}"], "history": "agy"
+        "terminal_resume": ["--conversation", "{session_id}"], "history": "agy",
+        "delete": ["conversations", "clean", "{session_id}", "--yes"], "cli_only": true
       }
     ]
     """

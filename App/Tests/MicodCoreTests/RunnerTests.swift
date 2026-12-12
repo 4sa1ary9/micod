@@ -248,3 +248,18 @@ private func captured(in home: TestHome, _ id: String, _ suffix: String) throws 
     let store = try TaskStore(home: home.url)
     #expect(try store.pool.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM task") } == 0)
 }
+
+@Test func deletionUsesRegisteredCommandAndReportsFailure() throws {
+    let home = TestHome()
+    defer { home.remove() }
+    var environment = try fakeAgent(in: home)
+    let agent = try AgentRegistry(home: home.url).availableAgent("opencode")
+    let session = Session(agent: "opencode", nativeID: "fixture", cwd: home.url.path, title: "测试",
+                          startedAt: 1, updatedAt: 1, parentSessionID: nil, sourcePath: "")
+    try agent.deleteSession(session, environment: environment)
+    #expect(try captured(in: home, "direct", "args") == "session\ndelete\nfixture\n")
+    environment["MICOD_TEST_SCENARIO"] = "stderr"
+    #expect { try agent.deleteSession(session, environment: environment) } throws: {
+        $0.localizedDescription.contains("END") && $0.localizedDescription.contains("退出码 2")
+    }
+}

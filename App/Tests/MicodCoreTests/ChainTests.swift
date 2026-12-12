@@ -139,7 +139,7 @@ private func populateChains(_ store: TaskStore) throws {
     #expect(matches["codex:peer-session"]?.title == "并发链路")
 }
 
-@Test func sessionGroupsMergeNativeAndDelegatedChildrenUnderTheRootWorkspace() throws {
+@Test func sessionGroupsSeparateNativeAndDelegatedChildrenUnderTheRootWorkspace() throws {
     let home = TestHome()
     defer { home.remove() }
     let store = try TaskStore(home: home.url)
@@ -163,7 +163,7 @@ private func populateChains(_ store: TaskStore) throws {
     }
     let library = try SessionLibrary(environment: home.environment)
     let groups = try library.sessionGroups()
-    #expect(groups["w"]?.map(\.id) == ["claude:root-session"])
+    #expect(groups["w"]?.map(\.id) == ["c"])
     #expect(groups["other"]?.map(\.id) == ["codex:standalone"])
     #expect(groups[nil] == nil)
     let group = try #require(groups["w"]?.first)
@@ -171,11 +171,20 @@ private func populateChains(_ store: TaskStore) throws {
     #expect(group.chainStatus == .running)
     #expect(group.lastTaskFailed)
     #expect(group.hasPendingPlan)
-    #expect(group.root.children.map(\.id) == ["codex:codex-session", "opencode:open-session", "claude:native"])
-    let delegated = try #require(group.root.children.first)
-    #expect(delegated.depth == 1)
-    #expect(delegated.status == .running)
-    #expect(delegated.children.map(\.id) == ["opencode:nested"])
-    #expect(delegated.children.map(\.depth) == [2])
-    #expect(delegated.children.map(\.status) == [.failed])
+    #expect(group.root.id == "claude:root-session")
+    #expect(group.root.children.map(\.id) == ["claude:native"])
+    #expect(group.delegated.map { $0.node?.id } == ["codex:codex-session", "opencode:nested", "opencode:open-session"])
+    #expect(group.delegated.map(\.depth) == [1, 2, 1])
+    #expect(group.delegated.map(\.status) == [.running, .failed, .failed])
+    try library.setHidden(true, id: "codex:codex-session")
+    try library.setHidden(true, id: "claude:native")
+    let filtered = try #require(try library.sessionGroups()["w"]?.first)
+    #expect(filtered.root.children.isEmpty)
+    #expect(filtered.delegated.map { $0.node?.id } == ["opencode:nested", "opencode:open-session"])
+    try store.pool.write { db in
+        try db.execute(sql: "UPDATE task SET child_session_id = NULL, status = 'queued' WHERE id = 'child'")
+    }
+    let pending = try #require(try library.sessionGroups()["w"]?.first?.delegated.first)
+    #expect(pending.node == nil)
+    #expect(pending.status == .queued)
 }

@@ -1,3 +1,4 @@
+import AppKit
 import MicodCore
 import SwiftUI
 
@@ -6,11 +7,11 @@ struct SessionSidebar: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.displayScale) private var displayScale
+    @State private var deletingWorkspace: Workspace?
     @FocusState private var searchFocused: Bool
     @State private var workspaceExpansion = UserDefaults.standard.dictionary(forKey: "sidebarWorkspaceExpansion") as? [String: Bool] ?? [:]
     @State private var expandedProjects: Set<String> = []
-    @State private var expandedChildren: Set<String> = []
+    @State private var chainExpansion = UserDefaults.standard.dictionary(forKey: "sidebarChainExpansion") as? [String: Bool] ?? [:]
 
     private var selectedSessionID: String? { model.showingChain ? nil : model.sessionID }
 
@@ -26,6 +27,12 @@ struct SessionSidebar: View {
     var body: some View {
         VStack(spacing: 0) {
             searchBar
+            SidebarButton { newWorkspace() } label: {
+                Label("新建工作区", systemImage: "folder.badge.plus")
+                    .font(.callout).foregroundStyle(.secondary).frame(minHeight: 30)
+            }
+            .padding(.horizontal, 8)
+            .disabled(model.isEditingWorkspaces)
             TimelineView(.periodic(from: .now, by: 60)) { context in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
@@ -61,7 +68,50 @@ struct SessionSidebar: View {
             }
             footer
         }
+        .alert("删除工作区？", isPresented: Binding(
+            get: { deletingWorkspace != nil }, set: { if !$0 { deletingWorkspace = nil } }
+        ), presenting: deletingWorkspace) { workspace in
+            Button("取消", role: .cancel) {}
+            Button("删除工作区", role: .destructive) {
+                Task {
+                    do {
+                        try await model.changeWorkspaces {
+                            try $0.deleteWorkspace(id: workspace.id)
+                            return nil
+                        }
+                    } catch { model.report(error) }
+                }
+            }
+        } message: { workspace in
+            Text("“\(workspace.name)”中的会话会移到“未归类”，匹配其他工作区的会话会重新归类。不会删除会话或文件。")
+        }
+        .alert("删除会话？", isPresented: Binding(
+            get: { model.deletingSession != nil }, set: { if !$0 { model.deletingSession = nil } }
+        ), presenting: model.deletingSession) { session in
+            Button("取消", role: .cancel) {}
+            Button("删除会话", role: .destructive) { model.changeVisibility(session, hidden: true, delete: true) }
+        } message: { session in
+            Text("\(model.agentName(session.agent)) · \(session.title)\n\(model.agents[session.agent]?.deletionDescription(session) ?? "")")
+        }
         .onChange(of: model.searchFocusRequest) { _, _ in searchFocused = true }
+    }
+
+    private func newWorkspace() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = "新建工作区"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            do {
+                if let id = try await model.changeWorkspaces({
+                    try $0.createWorkspace(name: url.lastPathComponent, roots: [url.path]).id
+                }) {
+                    workspaceExpansion[id] = true
+                    model.setQuery("")
+                }
+            } catch { model.report(error) }
+        }
     }
 
     private var searchBar: some View {
@@ -124,7 +174,7 @@ struct SessionSidebar: View {
         let expanded = workspaceExpansion[key] ?? (latest > 0 && now.timeIntervalSince1970 - latest < 7 * 86_400)
         let groups = model.agent.map { agent in all.filter { $0.root.session.agent == agent } } ?? all
         let more = expandedProjects.contains(key) || groups.dropFirst(8).contains {
-            $0.root.contains(selectedSessionID)
+            $0.sessions.contains { $0.id == selectedSessionID }
         }
 
         return LazyVStack(alignment: .leading, spacing: 3) {
@@ -145,26 +195,28 @@ struct SessionSidebar: View {
                 }
                 .frame(minHeight: 26)
             }
+            .contextMenu {
+                if let workspace = model.workspaces.first(where: { $0.id == id }) {
+                    Button("工作区设置…") {
+                        model.settingsWorkspaceID = workspace.id
+                        model.settingsTab = .workspaces
+                        openSettings()
+                    }
+                    Button("在 Finder 中显示") {
+                        NSWorkspace.shared.activateFileViewerSelecting(workspace.roots.map { URL(fileURLWithPath: $0) })
+                    }.disabled(workspace.roots.isEmpty)
+                    Button("删除工作区…", role: .destructive) { deletingWorkspace = workspace }
+                }
+            }
             .help(name)
             .accessibilityLabel(name)
             .accessibilityValue(expanded ? "已展开" : "已折叠")
             if expanded {
                 ForEach(groups.prefix(more ? groups.count : 8)) { group in
-                    if group.root.children.isEmpty {
-                        SidebarSessionRow(model: model, node: group.root, group: group, now: now)
+                    if let chainID = group.chainID {
+                        card(group, chainID: chainID, now: now)
                     } else {
-                        VStack(spacing: 1) {
-                            SidebarSessionRow(model: model, node: group.root, group: group, now: now)
-                            SidebarChildren(model: model, nodes: group.root.children, parentID: group.id,
-                                            selectedID: selectedSessionID, now: now, expanded: $expandedChildren)
-                        }
-                        .padding(3)
-                        .background(Color.primary.opacity(0.045), in: .rect(cornerRadius: 10))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 10)
-                                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1 / displayScale)
-                                .allowsHitTesting(false)
-                        }
+                        SidebarSessionRow(model: model, node: group.root, now: now)
                     }
                 }
                 if !more && groups.count > 8 {
@@ -176,6 +228,65 @@ struct SessionSidebar: View {
                 }
             }
         }
+    }
+
+    private func card(_ group: SessionGroup, chainID: String, now: Date) -> some View {
+        let expanded = chainExpansion[chainID] ?? (group.chainStatus == .running || group.hasPendingPlan
+            || now.timeIntervalSince1970 - group.updatedAt < 86_400)
+        return VStack(spacing: 1) {
+            HStack(spacing: 0) {
+                SidebarButton { model.openOrchestration(group) } label: {
+                    HStack(spacing: 6) {
+                        AgentStack(agents: [group.root.session.agent] + group.delegated.map(\.agent), model: model)
+                        Text(group.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        Spacer(minLength: 0)
+                        if group.hasPendingPlan { StatusGlyph(status: .pendingPlan) }
+                        if group.lastTaskFailed { StatusGlyph(status: .task(.failed)) }
+                        if group.chainStatus == .running { ProgressView().controlSize(.mini) }
+                    }.frame(minHeight: 34)
+                }
+                .help(group.title)
+                .contextMenu {
+                    Button("打开主会话") { model.openSession(group.root.id) }
+                    Button("显示编排") { model.openOrchestration(group) }
+                    Button("进入全尺寸链路视图") { model.openChain(id: chainID) }
+                }
+                Button {
+                    chainExpansion[chainID] = !expanded
+                    UserDefaults.standard.set(chainExpansion, forKey: "sidebarChainExpansion")
+                } label: {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.caption).foregroundStyle(.secondary).frame(width: 24, height: 28).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(expanded ? "折叠编排" : "展开编排")
+            }
+            if expanded {
+                SidebarSessionRow(model: model, node: group.root, now: now,
+                                  status: group.chainStatus.map(StatusGlyph.Status.chain))
+                ForEach(group.delegated) { task in
+                    Group {
+                        if let node = task.node {
+                            SidebarSessionRow(model: model, node: node, now: now, status: .task(task.status),
+                                              updatedAt: task.updatedAt)
+                        } else {
+                            HStack(spacing: 7) {
+                                AgentBadge(agent: task.agent, model: model, size: 16)
+                                Text(task.title).lineLimit(1)
+                                Spacer(minLength: 0)
+                                StatusGlyph(status: .task(task.status))
+                                SidebarTime(value: task.updatedAt, now: now)
+                            }
+                            .foregroundStyle(.secondary).padding(.horizontal, 7).frame(minHeight: 31)
+                            .help(task.title)
+                        }
+                    }
+                    .padding(.leading, CGFloat(task.depth) * 13)
+                }
+            }
+        }
+        .padding(4)
+        .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: 11))
     }
 
     private func searchRow(_ hit: SessionSearchHit, now: Date) -> some View {
@@ -195,6 +306,11 @@ struct SessionSidebar: View {
                 }
             }
             .padding(.vertical, 4)
+        }
+        .contextMenu {
+            if let session = model.sessionGroups.values.joined().flatMap(\.sessions).first(where: { $0.id == hit.sessionID }) {
+                SessionActions(model: model, session: session)
+            }
         }
         .help(hit.title)
     }
@@ -273,100 +389,82 @@ struct SessionSidebar: View {
     }
 }
 
-private struct SidebarChildren: View {
-    let model: AppModel
-    let nodes: [SessionGroup.Node]
-    let parentID: String
-    let selectedID: String?
-    let now: Date
-    @Binding var expanded: Set<String>
-    @Environment(\.displayScale) private var displayScale
-
-    var body: some View {
-        let more = expanded.contains(parentID) || nodes.dropFirst(5).contains { $0.contains(selectedID) }
-        VStack(spacing: 1) {
-            ForEach(nodes.prefix(more ? nodes.count : 5)) { node in
-                SidebarSessionRow(model: model, node: node, now: now)
-                if !node.children.isEmpty {
-                    SidebarChildren(model: model, nodes: node.children, parentID: node.id,
-                                    selectedID: selectedID, now: now, expanded: $expanded)
-                }
-            }
-            if !more && nodes.count > 5 {
-                SidebarButton { expanded.insert(parentID) } label: {
-                    Text("还有 \(nodes.count - 5) 个子会话")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(minHeight: 23)
-                }
-            }
-        }
-        .padding(.leading, 14)
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(Color.primary.opacity(0.12))
-                .frame(width: 1 / displayScale)
-                .padding(.leading, 8)
-                .padding(.vertical, 3)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-    }
-}
-
 private struct SidebarSessionRow: View {
     let model: AppModel
     let node: SessionGroup.Node
-    var group: SessionGroup? = nil
-    var now: Date? = nil
-
-    private var isCardHeader: Bool { group != nil && !node.children.isEmpty }
-    private var isRunning: Bool { node.status == .running || group?.chainStatus == .running }
+    let now: Date
+    var status: StatusGlyph.Status?
+    var updatedAt: TimeInterval?
+    var number: Int?
+    @State private var expanded = false
 
     var body: some View {
         let session = node.session
         let selected = !model.showingChain && model.sessionID == session.id
         SidebarButton(selected: selected) { model.openSession(session.id) } label: {
             HStack(spacing: 7) {
-                AgentBadge(agent: session.agent, model: model, size: isCardHeader ? 18 : (node.depth == 0 ? 16 : 14))
-                Text(session.title)
-                    .font(.system(size: node.depth == 0 ? 13 : 12.5, weight: isCardHeader ? .semibold : .regular))
-                    .lineLimit(isCardHeader ? 2 : 1)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, isCardHeader ? 3 : 0)
-                    .help(session.title)
+                if let number {
+                    Text("\(number).").monospacedDigit().foregroundStyle(.secondary)
+                } else {
+                    AgentBadge(agent: session.agent, model: model, size: 16)
+                }
+                Text(session.title).lineLimit(1)
+                    .foregroundStyle(number == nil ? Color.primary : .secondary)
                 Spacer(minLength: 0)
                 if model.terminals[session.id]?.isRunning == true {
-                    Image(systemName: "terminal").font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .help("内置终端运行中")
-                        .accessibilityLabel("内置终端运行中")
+                    Image(systemName: "terminal").font(.caption2).help("内置终端运行中")
                 }
-                if isCardHeader, group?.hasPendingPlan == true {
-                    dot(.orange, label: "方案待确认")
+                if model.drafts[session.id]?.running != nil {
+                    ProgressView().controlSize(.mini)
+                } else if let status {
+                    StatusGlyph(status: status)
                 }
-                if isCardHeader ? group?.lastTaskFailed == true || node.status == .failed : node.status == .failed {
-                    dot(.red, label: isCardHeader ? "最近一次任务失败" : "任务失败")
-                }
-                if isRunning {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .frame(width: 12, height: 12)
-                        .help("任务运行中")
-                        .accessibilityLabel("任务运行中")
-                } else if let now {
-                    SidebarTime(value: group?.updatedAt ?? session.updatedAt, now: now)
-                }
+                if number == nil { SidebarTime(value: updatedAt ?? session.updatedAt, now: now) }
             }
-            .frame(minHeight: isCardHeader ? 31 : (node.depth == 0 ? 28 : 25))
+            .font(.system(size: number == nil ? 13 : 12))
+            .frame(minHeight: number == nil ? 32 : 26)
+        }
+        .help(session.title)
+        .contextMenu { SessionActions(model: model, session: session) }
+        if !node.children.isEmpty {
+            VStack(spacing: 1) {
+                if node.children.count > 3 {
+                    SidebarButton { expanded.toggle() } label: {
+                        Label("\(node.children.count) 个子代理", systemImage: expanded ? "chevron.down" : "chevron.right")
+                            .font(.caption).foregroundStyle(.secondary).frame(minHeight: 25)
+                    }
+                }
+                if expanded || node.children.count <= 3 {
+                    ForEach(Array(node.children.enumerated()), id: \.element.id) { index, child in
+                        SidebarSessionRow(model: model, node: child, now: now, number: index + 1)
+                    }
+                }
+            }.padding(.leading, 16)
         }
     }
+}
 
-    private func dot(_ color: Color, label: String) -> some View {
-        Circle().fill(color).frame(width: 5, height: 5)
-            .padding(2)
-            .help(label)
-            .accessibilityLabel(label)
+private struct SessionActions: View {
+    let model: AppModel
+    let session: Session
+
+    var body: some View {
+        TerminalActions(model: model, session: session)
+        Divider()
+        Button("在 Finder 中显示工作目录") {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: session.cwd)])
+        }.disabled(!FileManager.default.fileExists(atPath: session.cwd))
+        Button("拷贝会话 ID") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(session.nativeID, forType: .string)
+        }
+        Divider()
+        Button("移除") { model.changeVisibility(session, hidden: true) }
+        Button("删除会话…", role: .destructive) { model.deletingSession = session }
+            .disabled(!model.canDelete(session))
+        if let reason = model.agents[session.agent]?.deletionUnavailable(session) {
+            Text(reason).foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -417,12 +515,5 @@ private struct SidebarTime: View {
         case ..<40_320: return "\(minutes / 10_080) 周"
         default: return date.formatted(date: .abbreviated, time: .omitted)
         }
-    }
-}
-
-private extension SessionGroup.Node {
-    func contains(_ selection: String?) -> Bool {
-        guard let selection else { return false }
-        return id == selection || children.contains { $0.contains(selection) }
     }
 }

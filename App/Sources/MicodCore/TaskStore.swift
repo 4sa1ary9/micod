@@ -275,6 +275,13 @@ struct TaskStore: Sendable {
                 ALTER TABLE task ADD COLUMN process_group_started_at INTEGER;
                 """)
         }
+        migrator.registerMigration("m4-hidden") { db in
+            try db.execute(sql: """
+                CREATE TABLE hidden_session (session_id TEXT PRIMARY KEY NOT NULL);
+                CREATE VIEW visible_session AS
+                    SELECT * FROM session WHERE id NOT IN (SELECT session_id FROM hidden_session);
+                """)
+        }
         return migrator
     }
 }
