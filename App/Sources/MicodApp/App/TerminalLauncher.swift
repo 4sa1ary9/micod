@@ -1,9 +1,15 @@
 import AppKit
 import MicodCore
 
+enum TerminalDestination: String {
+    case embedded, system
+
+    static let preferenceKey = "terminalDestination"
+}
+
 @MainActor
 enum TerminalLauncher {
-    static func resume(_ session: Session, using agent: AgentDefinition) async throws {
+    static func command(for session: Session, using agent: AgentDefinition) throws -> String {
         let cwd = session.cwd
         var directory: ObjCBool = false
         guard !cwd.isEmpty, FileManager.default.fileExists(atPath: cwd, isDirectory: &directory), directory.boolValue else {
@@ -12,7 +18,12 @@ enum TerminalLauncher {
         let args = [agent.executable] + agent.terminalResume.map {
             $0.replacingOccurrences(of: "{session_id}", with: session.nativeID)
         }
-        let command = args.map(shellQuote).joined(separator: " ")
+        return args.map(shellQuote).joined(separator: " ")
+    }
+
+    static func resume(_ session: Session, using agent: AgentDefinition) async throws {
+        let command = try command(for: session, using: agent)
+        let cwd = session.cwd
         let ghostty = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.mitchellh.ghostty") != nil
         let source: String
         if ghostty {
@@ -70,7 +81,7 @@ enum TerminalLauncher {
             .replacingOccurrences(of: "\r", with: "\\r") + "\""
     }
 
-    private struct LaunchError: LocalizedError {
+    struct LaunchError: LocalizedError {
         let message: String
         var errorDescription: String? { message }
     }

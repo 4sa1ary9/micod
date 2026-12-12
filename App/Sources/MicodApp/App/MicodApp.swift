@@ -64,6 +64,7 @@ struct MicodApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     weak var mainWindow: NSWindow?
+    weak var model: AppModel?
     var reopenWindow: (() -> Void)?
     private var notificationHandler: ((NotificationRoute) -> Void)?
     private var pendingRoute: NotificationRoute?
@@ -131,6 +132,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let terminals = model?.terminals.values.filter(\.isRunning), !terminals.isEmpty else {
+            return .terminateNow
+        }
+        let alert = NSAlert()
+        alert.messageText = "退出 micod？"
+        alert.informativeText = "还有 \(terminals.count) 个内置终端在运行，退出会结束它们。"
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "退出")
+        alert.addButton(withTitle: "取消")
+        sender.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+        do {
+            for terminal in terminals { try terminal.terminate() }
+            return .terminateNow
+        } catch {
+            NSAlert(error: error).runModal()
+            return .terminateCancel
+        }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if let reopenWindow, mainWindow?.isVisible != true {
             Self.activate()
@@ -148,6 +170,7 @@ private struct AppWindow: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WindowView {
         if let model {
+            delegate.model = model
             let open = openWindow
             delegate.reopenWindow = { open(id: "main") }
             delegate.installNotificationHandler { [weak model] route in

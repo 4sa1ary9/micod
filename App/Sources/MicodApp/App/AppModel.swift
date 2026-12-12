@@ -54,6 +54,7 @@ final class AppModel {
     private(set) var sessionChains: [String: SessionChain] = [:]
     private(set) var hits: [SessionSearchHit] = []
     private(set) var reading: ReadingSession?
+    private(set) var terminals: [String: SessionTerminal] = [:]
     private(set) var sessionID = UserDefaults.standard.string(forKey: "selectedSession")
     private(set) var agent = UserDefaults.standard.string(forKey: "selectedAgent")
     private(set) var scope: Scope?
@@ -122,6 +123,19 @@ final class AppModel {
 
     func agentName(_ id: String) -> String {
         agents[id]?.name ?? id
+    }
+
+    func openTerminal(for session: Session, using agent: AgentDefinition, restart: Bool = false) throws {
+        if let terminal = terminals[session.id], !restart || terminal.isRunning {
+            terminal.isShowing = true
+            terminal.focus()
+            return
+        }
+        terminals[session.id] = try SessionTerminal(session: session, agent: agent)
+    }
+
+    func closeTerminal(for sessionID: String) {
+        if terminals[sessionID]?.isRunning == false { terminals.removeValue(forKey: sessionID) }
     }
 
     func updateAvailability(id: String, enabled: Bool, reason: String?) async throws {

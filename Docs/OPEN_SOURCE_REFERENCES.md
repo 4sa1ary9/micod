@@ -24,10 +24,11 @@
 | [modelcontextprotocol/swift-sdk](https://github.com/modelcontextprotocol/swift-sdk) | Apache-2.0（正在从 MIT 迁移，部分贡献仍是 MIT） | 0.12.1（不用 1.0.0-rc.1：它要求 macOS 15） | `micod mcp` 的 stdio 服务端 |
 | [groue/GRDB.swift](https://github.com/groue/GRDB.swift) | MIT | 7.12.1 | SQLite、迁移、WAL、FTS5 |
 | [apple/swift-argument-parser](https://github.com/apple/swift-argument-parser) | Apache-2.0 | 1.8.2 | `micod` 的子命令 |
+| [migueldeicaza/SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) | MIT | 1.10.1（1.12 起带 `.metal` 着色器，只装 Command Line Tools 编译不了；1.99.x 用到 26.5 SDK 没有的 `RawSpan.load`） | 内置终端（`LocalProcessTerminalView`），用户 2026-12-12 同意引入 |
 
-三个依赖都在 `Package.swift` 里用 `exact:` 固定。swift-sdk 带进来的间接依赖：swift-nio 2.106.0、swift-log 1.18.0、swift-system 1.9.1、swift-atomics 1.3.1、swift-collections 1.7.7（均为 Apache-2.0），mattt/eventsource 1.6.1（MIT）。打包时把这些许可证一并放进 `Resources/Licenses`。
+四个依赖都在 `Package.swift` 里用 `exact:` 固定。swift-sdk 带进来的间接依赖：swift-nio 2.106.0、swift-log 1.18.0、swift-system 1.9.1、swift-atomics 1.3.1、swift-collections 1.7.7（均为 Apache-2.0），mattt/eventsource 1.6.1（MIT）。打包时把这些许可证一并放进 `Resources/Licenses`。
 
-不引入其他依赖。进程管理用 Foundation `Process` / `posix_spawn`，文件监听用 FSEvents，跨进程通知用 Darwin notify，通知用 `UNUserNotificationCenter`，界面用 SwiftUI + AppKit。调用树的布局按 §3 的规则自己实现，不引入图布局库。
+不引入其他依赖。终端模拟用 SwiftTerm，不嵌入 Ghostty（没有可直接嵌入的库，要从 Zig 源码编译 GhosttyKit）。进程管理用 Foundation `Process` / `posix_spawn`，文件监听用 FSEvents，跨进程通知用 Darwin notify，通知用 `UNUserNotificationCenter`，界面用 SwiftUI + AppKit。调用树的布局按 §3 的规则自己实现，不引入图布局库。
 
 ## 3. 调用树布局
 

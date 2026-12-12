@@ -39,7 +39,7 @@ micod 是 macOS 原生的多 Agent 协作工具，面向本机单用户：以工
 
 ## 5. 优先成熟实现
 
-- 依赖只用 `OPEN_SOURCE_REFERENCES.md §2` 列出的三个，其余使用 Apple 原生 API。确需新增依赖时，先说明原因。
+- 依赖只用 `OPEN_SOURCE_REFERENCES.md §2` 列出的四个，其余使用 Apple 原生 API。确需新增依赖时，先说明原因。
 - 可以参考或复用许可证允许的代码（Codeg 为 Apache-2.0，Orca、TriBody、agent-notch 为 MIT），并保留版权声明。GPL 项目（open-vibe-island 等）只借鉴思路，不复制代码。
 - Markdown 渲染和代码高亮优先复用 Caby 的现有实现。
 

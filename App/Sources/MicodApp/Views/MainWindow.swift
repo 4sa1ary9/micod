@@ -255,6 +255,7 @@ struct MainWindow: View {
                                 .help("\(count) 个子会话")
                                 .accessibilityLabel("\(count) 个子会话")
                         }
+                        terminalIndicator(session.id)
                     }
                     .padding(.vertical, 4)
                     .tag(session.id)
@@ -277,6 +278,7 @@ struct MainWindow: View {
                     Text(hit.title).lineLimit(1)
                     Spacer(minLength: 0)
                     RelativeTime(value: hit.ts).layoutPriority(1)
+                    terminalIndicator(hit.sessionID)
                 }
                 Text(highlightedSnippet(hit.snippet))
                     .font(.caption)
@@ -285,6 +287,16 @@ struct MainWindow: View {
             }
         }
         .padding(.vertical, 4)
+    }
+
+    @ViewBuilder private func terminalIndicator(_ sessionID: String) -> some View {
+        if model.terminals[sessionID]?.isRunning == true {
+            Image(systemName: "terminal")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .help("内置终端运行中")
+                .accessibilityLabel("内置终端运行中")
+        }
     }
 
     @ViewBuilder private func sessionChainLabel(_ sessionID: String) -> some View {

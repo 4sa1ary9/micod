@@ -104,6 +104,7 @@ struct SessionReader: View {
     var showsHeader = true
 
     @AppStorage("showThinking") private var showThinking = false
+    @AppStorage(TerminalDestination.preferenceKey) private var terminalDestination = TerminalDestination.embedded
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var childrenExpanded = false
     @State private var expandedTurns: [Int: Bool] = [:]
@@ -126,7 +127,71 @@ struct SessionReader: View {
             .contains { $0.id == taskID && $0.status == .running } == true
     }
 
+    private var terminal: SessionTerminal? { model.terminals[reading.session.id] }
+
+    private var resumableAgent: AgentDefinition? {
+        let session = reading.session
+        guard let agent = model.agents[session.agent], !agent.terminalResume.isEmpty,
+              session.agent != "claude" || session.parentSessionID == nil else { return nil }
+        return agent
+    }
+
     var body: some View {
+        VStack(spacing: 0) {
+            if terminal != nil || (!showsHeader && resumableAgent != nil) {
+                terminalControls
+            }
+            if let terminal, terminal.isShowing {
+                SessionTerminalPane(terminal: terminal, agentName: model.agentName(reading.session.agent),
+                                    canRestart: !isRunning && resumableAgent != nil,
+                                    onRestart: { resume(in: .embedded, restart: true) },
+                                    onClose: { model.closeTerminal(for: reading.session.id) }, onError: model.report)
+            } else {
+                transcript
+            }
+        }
+        .onChange(of: target?.jump, initial: true) { _, jump in
+            if jump != nil { terminal?.isShowing = false }
+        }
+        .toolbar {
+            if terminal?.isShowing != true, !reading.turns.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Toggle(isOn: $showThinking) {
+                        Label("思考过程", systemImage: "brain")
+                    }
+                    .toggleStyle(.button)
+                    .help(showThinking ? "隐藏思考过程" : "显示思考过程")
+                    .onChange(of: showThinking) { _, shown in
+                        if !shown { revealedThinking = nil }
+                    }
+                }
+            }
+        }
+    }
+
+    private var terminalControls: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                if let terminal {
+                    Picker("会话视图", selection: Binding(get: { terminal.isShowing }, set: { terminal.isShowing = $0 })) {
+                        Text("阅读").tag(false)
+                        Text("终端").tag(true)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 128)
+                }
+                Spacer(minLength: 0)
+                resumeMenu
+            }
+            .controlSize(.small)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            Divider()
+        }
+    }
+
+    private var transcript: some View {
         GeometryReader { viewport in
             let width = min(760, max(1, viewport.size.width - 40))
             ScrollViewReader { proxy in
@@ -156,20 +221,6 @@ struct SessionReader: View {
                     .frame(maxWidth: .infinity)
                 }
                 .task(id: target?.jump) { await revealTarget(using: proxy) }
-            }
-        }
-        .toolbar {
-            if !reading.turns.isEmpty {
-                ToolbarItem(placement: .primaryAction) {
-                    Toggle(isOn: $showThinking) {
-                        Label("思考过程", systemImage: "brain")
-                    }
-                    .toggleStyle(.button)
-                    .help(showThinking ? "隐藏思考过程" : "显示思考过程")
-                    .onChange(of: showThinking) { _, shown in
-                        if !shown { revealedThinking = nil }
-                    }
-                }
             }
         }
     }
@@ -230,17 +281,8 @@ struct SessionReader: View {
 
     private func actions(_ session: Session) -> some View {
         HStack(spacing: 6) {
-            if let agent = model.agents[session.agent], !agent.terminalResume.isEmpty,
-               session.agent != "claude" || session.parentSessionID == nil {
-                Button {
-                    Task {
-                        do { try await TerminalLauncher.resume(session, using: agent) }
-                        catch { model.report(error) }
-                    }
-                } label: {
-                    Label("在终端继续", systemImage: "terminal")
-                }
-                .help("在终端继续")
+            if terminal == nil {
+                resumeMenu
             }
             Button {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: session.sourcePath)])
@@ -257,6 +299,40 @@ struct SessionReader: View {
                 }
                 .help("所属链路：\(chain.title)")
                 .accessibilityLabel("所属链路：\(chain.title)")
+            }
+        }
+    }
+
+    @ViewBuilder private var resumeMenu: some View {
+        if resumableAgent != nil {
+            HStack(spacing: 0) {
+                Menu {
+                    Button("在内置终端打开") { resume(in: .embedded) }
+                    Button("在系统终端打开") { resume(in: .system) }
+                } label: {
+                    Label("在终端继续", systemImage: "terminal")
+                } primaryAction: {
+                    resume(in: terminalDestination)
+                }
+                .menuStyle(.borderedButton)
+                .fixedSize()
+                .disabled(isRunning)
+            }
+            .help(isRunning ? "任务运行中，结束后才能在终端继续" : "在终端继续")
+        }
+    }
+
+    private func resume(in destination: TerminalDestination, restart: Bool = false) {
+        guard !isRunning, let agent = resumableAgent else { return }
+        let session = reading.session
+        switch destination {
+        case .embedded:
+            do { try model.openTerminal(for: session, using: agent, restart: restart) }
+            catch { model.report(error) }
+        case .system:
+            Task {
+                do { try await TerminalLauncher.resume(session, using: agent) }
+                catch { model.report(error) }
             }
         }
     }

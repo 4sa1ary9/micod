@@ -130,7 +130,11 @@
 
 ## 7. 在终端继续
 
-在 Ghostty 中新开一个标签页，切到会话的 `cwd`，执行登记表的 `terminal_resume`：
+支持内置终端和系统终端。默认方式在「设置 › 通用 › 在终端继续」中选择，默认使用内置终端，会话按钮的下拉菜单可临时指定。两种方式都从会话的 `cwd` 启动，按登记表的 `terminal_resume` 续聊。
+
+内置终端在阅读区使用 SwiftTerm。它通过 `$SHELL` 启动交互式登录 Shell，未设置时使用 `/bin/zsh`。Agent 退出后终端结束。工作目录使用会话的 `cwd`，继承应用环境并设置 `TERM=xterm-256color`、`COLORTERM=truecolor`，缺少 `LANG` 时使用 `en_US.UTF-8`。每个会话复用同一个内置终端。
+
+系统终端优先在 Ghostty 中新开标签页，未安装 Ghostty 时使用 Terminal.app：
 
 | Agent | 命令（M1 实测：前三家在 Ghostty 新标签页中都能打开原会话；Antigravity 待实测） |
 |---|---|

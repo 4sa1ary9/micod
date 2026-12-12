@@ -6,6 +6,7 @@ struct GeneralSettings: View {
     let notifications: AppNotifications
     @AppStorage("showRunningTaskCount") private var showRunningTaskCount = true
     @AppStorage(AppNotifications.preferenceKey) private var sendNotifications = true
+    @AppStorage(TerminalDestination.preferenceKey) private var terminalDestination = TerminalDestination.embedded
     @State private var status = SMAppService.mainApp.status
     @State private var error: String?
 
@@ -23,6 +24,10 @@ struct GeneralSettings: View {
                     .foregroundStyle(.secondary)
             }
             Toggle("在菜单栏显示运行中的任务数", isOn: $showRunningTaskCount)
+            Picker("在终端继续", selection: $terminalDestination) {
+                Text("内置终端").tag(TerminalDestination.embedded)
+                Text("系统终端").tag(TerminalDestination.system)
+            }
             Toggle("发送通知", isOn: $sendNotifications)
             if notifications.authorization == .denied {
                 VStack(alignment: .leading, spacing: 6) {
