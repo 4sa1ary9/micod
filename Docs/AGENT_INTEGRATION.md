@@ -35,6 +35,8 @@
 
 ## 2. 无头运行
 
+阅读页发送消息复用 `resume` 模板和输出解析器，在原工作目录从 stdin 传入原文，不加前置说明，不创建任务或链路。
+
 | Agent | 新开会话 | 续接 | 完全放行 | Auto 模式 | 会话 ID 来源 |
 |---|---|---|---|---|---|
 | Claude Code | `claude -p --output-format stream-json --verbose`（`--verbose` 必须加，否则直接报错） | 加 `--resume <id>`，会话 ID 不变 | `--permission-mode bypassPermissions` | `--permission-mode auto` | 每行都带 `session_id`；`system/init` 一定有 |
@@ -131,7 +133,7 @@
 
 ## 7. 在终端继续
 
-支持内置终端和系统终端。默认方式在「设置 › 通用 › 在终端继续」中选择，默认使用内置终端，会话按钮的下拉菜单可临时指定。两种方式都从会话的 `cwd` 启动，按登记表的 `terminal_resume` 续聊。
+支持内置终端和系统终端。在会话菜单中选择。两种方式都从会话的 `cwd` 启动，按登记表的 `terminal_resume` 续聊。
 
 内置终端在阅读区使用 SwiftTerm。它通过 `$SHELL` 启动交互式登录 Shell，未设置时使用 `/bin/zsh`。Agent 退出后终端结束。工作目录使用会话的 `cwd`，继承应用环境并设置 `TERM=xterm-256color`、`COLORTERM=truecolor`，缺少 `LANG` 时使用 `en_US.UTF-8`。每个会话复用同一个内置终端。
 
@@ -144,6 +146,6 @@
 | OpenCode | `opencode --session <id>` |
 | Antigravity | `agy --conversation <id>` |
 
-打开 Ghostty 标签页的做法参考开发机上 `~/.local/bin/codex-worker` 的 `launch_in_ghostty`（AppleScript）：`new surface configuration` 设好工作目录，命令为 `/bin/zsh -lic '<续聊命令>; exec /bin/zsh -l'`，Agent 退出后保留 shell。没有安装 Ghostty 时改用 Terminal.app。
+Ghostty 用 `new surface configuration` 指定工作目录，在默认 shell 中通过 `initial input` 输入续聊命令和回车。SwiftTerm 将启用鼠标报告的 TUI 滚轮事件转给应用，Shift+滚轮滚动本地历史。没有安装 Ghostty 时改用 Terminal.app。
 
 脚本由 micod 启动 `/usr/bin/osascript` 子进程执行，不占用主线程：第一次使用时 macOS 会弹出“允许 micod 控制 Ghostty”的自动化授权，等待期间界面照常可用。用户拒绝后脚本返回 -1743，界面提示到「系统设置 › 隐私与安全性 › 自动化」中开启。

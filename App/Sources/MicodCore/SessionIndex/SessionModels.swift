@@ -53,6 +53,15 @@ public struct SessionMessage: Sendable, Identifiable {
     public let kind: Kind
     public let text: String
     public let ts: TimeInterval
+
+    public init(sessionID: String, seq: Int, role: Role, kind: Kind, text: String, ts: TimeInterval) {
+        self.sessionID = sessionID
+        self.seq = seq
+        self.role = role
+        self.kind = kind
+        self.text = text
+        self.ts = ts
+    }
 }
 
 public struct SessionSearchHit: Sendable, Identifiable {

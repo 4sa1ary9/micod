@@ -33,6 +33,7 @@ final class SessionTerminal: NSObject, @preconcurrency LocalProcessTerminalViewD
         view = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 680, height: 420))
         super.init()
         view.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        view.getTerminal().changeHistorySize(10000)
         view.processDelegate = self
         // Replace the shell so SIGTERM targets the Agent and its exit ends the terminal.
         view.startProcess(executable: shell, args: ["-lic", "exec " + command],

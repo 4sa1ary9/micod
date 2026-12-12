@@ -5,9 +5,10 @@ import SwiftUI
 struct Swimlane: View {
     let model: AppModel
     let chain: ChainDetail
+    var compact = false
     @State private var zoom: CGFloat = 1
 
-    private let labelWidth: CGFloat = 116
+    private var labelWidth: CGFloat { compact ? 94 : 116 }
     private let rulerHeight: CGFloat = 32
     private let rowHeight: CGFloat = 35
     private let barHeight: CGFloat = 24
@@ -63,7 +64,7 @@ struct Swimlane: View {
         let layout = layout(now: now)
         let nativeWidth = labelWidth + layout.duration * unit + rightPadding
         return ChainCanvas(size: CGSize(width: nativeWidth, height: layout.height),
-                           zoom: $zoom, fixedWidth: labelWidth + rightPadding) { scale in
+                           zoom: $zoom, fixedWidth: labelWidth + rightPadding, compact: compact) { scale in
             plot(layout, pointsPerSecond: unit * scale)
         }
     }
@@ -177,18 +178,25 @@ struct Swimlane: View {
 
             let rootWidth = max(20, layout.rootEnd * pointsPerSecond)
             bar(agent: chain.rootAgent, title: "主会话", status: .chain(chain.summary.status),
-                width: rootWidth, selected: model.selectedNodeID == nil) { model.selectNode(nil) }
+                width: rootWidth, selected: compact ? chain.sessionID(for: nil) == model.sessionID : model.selectedNodeID == nil) {
+                if compact { model.openSession(chain.sessionID(for: nil)) } else { model.selectNode(nil) }
+            }
+                .disabled(compact && chain.sessionID(for: nil) == nil)
                 .position(x: x(0) + rootWidth / 2, y: rootY)
 
             ForEach(layout.bars) { item in
                 let width = max(20, (item.span.end - item.span.start) * pointsPerSecond)
                 let deviation = chain.deviationDescription(for: item.node, model: model)
                 let selectedRound = model.selectedRoundID ?? item.node.rounds.last?.id
+                let session = chain.sessionID(for: item.node.id)
                 bar(agent: item.task.agent, title: item.node.title, status: .task(item.task.status),
-                    width: width, selected: model.selectedNodeID == item.node.id && selectedRound == item.task.id,
+                    width: width, selected: compact ? session == model.sessionID : model.selectedNodeID == item.node.id && selectedRound == item.task.id,
                     deviation: deviation) {
-                    model.selectNode(item.node.id, roundID: item.task.id)
+                    if compact { model.openSession(session) }
+                    else { model.selectNode(item.node.id, roundID: item.task.id) }
                 }
+                .disabled(compact && session == nil)
+                .help(item.task.prompt)
                 .position(x: x(item.span.start) + width / 2, y: item.y)
             }
             if let now = layout.now {

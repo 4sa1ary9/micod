@@ -191,9 +191,9 @@ private func fakeAgent(in home: TestHome, missing: Bool = false) throws -> [Stri
         let code = #"""
         #!/bin/sh
         set -eu
-        capture="$MICOD_HOME/$MICOD_TASK_ID"
+        capture="$MICOD_HOME/${MICOD_TASK_ID:-direct}"
         printf '%s\n' "$@" > "$capture.args"
-        printf '%s\n' "$MICOD_CHAIN_ID" "$MICOD_TASK_ID" "$MICOD_DEPTH" "$MICOD_AGENT" > "$capture.context"
+        printf '%s\n' "${MICOD_CHAIN_ID:-}" "${MICOD_TASK_ID:-}" "${MICOD_DEPTH:-}" "${MICOD_AGENT:-}" > "$capture.context"
         /bin/cat > "$capture.stdin"
         case "${MICOD_TEST_SCENARIO:-}" in
           error)
@@ -230,4 +230,21 @@ private func fakeAgent(in home: TestHome, missing: Bool = false) throws -> [Stri
 
 private func captured(in home: TestHome, _ id: String, _ suffix: String) throws -> String {
     try String(contentsOf: home.url.appending(path: "\(id).\(suffix)"), encoding: .utf8)
+}
+
+@Test func directTurnResumesWithoutDelegation() throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let environment = try fakeAgent(in: home)
+    let agent = try AgentRegistry(home: home.url).availableAgent("codex")
+    let result = try Runner.Turn().run(agent: agent, cwd: home.url.path, sessionID: "existing", prompt: "继续",
+                                       permission: .auto, model: "test", effort: "high", environment: environment)
+    #expect(result == "PONG")
+    #expect(try captured(in: home, "direct", "stdin") == "继续")
+    #expect(try captured(in: home, "direct", "args").split(separator: "\n") == [
+        "exec", "resume", "existing", "--json", "--skip-git-repo-check", "--approve-for-me",
+        "-m", "test", "-c", "model_reasoning_effort=high", "-",
+    ])
+    let store = try TaskStore(home: home.url)
+    #expect(try store.pool.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM task") } == 0)
 }

@@ -1,12 +1,6 @@
 import AppKit
 import MicodCore
 
-enum TerminalDestination: String {
-    case embedded, system
-
-    static let preferenceKey = "terminalDestination"
-}
-
 @MainActor
 enum TerminalLauncher {
     static func command(for session: Session, using agent: AgentDefinition) throws -> String {
@@ -27,12 +21,15 @@ enum TerminalLauncher {
         let ghostty = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.mitchellh.ghostty") != nil
         let source: String
         if ghostty {
-            let launch = "/bin/zsh -lic " + shellQuote(command + "; exec /bin/zsh -l")
+            // 让 Ghostty 正常初始化登录 shell 和 shell integration，再像手动输入一样续接。
+            guard command.rangeOfCharacter(from: .controlCharacters) == nil else {
+                throw LaunchError(message: "终端命令包含控制字符")
+            }
             source = """
                 tell application id "com.mitchellh.ghostty"
                     set config to new surface configuration
                     set initial working directory of config to \(scriptString(cwd))
-                    set command of config to \(scriptString(launch))
+                    set initial input of config to \(scriptString(command)) & return
                     if (count of windows) > 0 then
                         new tab in front window with configuration config
                     else

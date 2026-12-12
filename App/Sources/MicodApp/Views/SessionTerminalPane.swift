@@ -14,6 +14,7 @@ struct SessionTerminalPane: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
+                Button("返回会话", systemImage: "chevron.left") { terminal.isShowing = false }
                 Text(agentName).fontWeight(.semibold)
                 Text(terminal.cwd)
                     .truncationMode(.middle)
@@ -77,6 +78,28 @@ private struct TerminalSurface: NSViewRepresentable {
     }
 
     final class Host: NSView {
+        // SwiftTerm 1.10.1 默认只滚动本地历史，鼠标模式下由 TUI 处理滚轮。
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            let hit = super.hitTest(point)
+            if let view = hit as? LocalProcessTerminalView, let event = NSApp.currentEvent,
+               event.type == .scrollWheel, !event.modifierFlags.contains(.shift),
+               view.allowMouseReporting, view.getTerminal().mouseMode != .off { return self }
+            return hit
+        }
+
+        override func scrollWheel(with event: NSEvent) {
+            guard let view = subviews.first as? LocalProcessTerminalView else { return }
+            let terminal = view.getTerminal()
+            guard event.scrollingDeltaY != 0 else { return }
+            let point = convert(event.locationInWindow, from: nil)
+            let y = isFlipped ? point.y : bounds.height - point.y
+            let col = Int(point.x * CGFloat(terminal.cols) / max(1, bounds.width))
+            let row = Int(y * CGFloat(terminal.rows) / max(1, bounds.height))
+            terminal.sendEvent(buttonFlags: event.scrollingDeltaY > 0 ? 64 : 65,
+                               x: min(222, max(0, col)), y: min(222, max(0, row)),
+                               pixelX: Int(point.x), pixelY: Int(y))
+        }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window, let view = subviews.first else { return }

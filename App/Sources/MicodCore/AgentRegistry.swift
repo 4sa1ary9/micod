@@ -14,8 +14,8 @@ public struct AgentDefinition: Decodable, Sendable {
     public let history: String?
     public let icon: String?
     public let color: String?
-    public let effort: [String]?
-    private let configuredModels: [String]?
+    public fileprivate(set) var effort: [String]?
+    fileprivate var configuredModels: [String]?
     public var models: [String] { configuredModels ?? [] }
 
     public var available: Bool { enabled && (unavailableReason ?? "").isEmpty }
@@ -132,7 +132,15 @@ public struct AgentRegistry: Sendable {
         }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        agents = try decoder.decode([AgentDefinition].self, from: data)
+        // 早期登记表没有模型、思考强度等可选项，只在读取时补齐内置模板。
+        let defaults = try decoder.decode([AgentDefinition].self, from: Data(Self.defaultJSON.utf8))
+        var entries = try decoder.decode([AgentDefinition].self, from: data)
+        for i in entries.indices {
+            guard let match = defaults.first(where: { $0.id == entries[i].id }) else { continue }
+            entries[i].configuredModels = entries[i].configuredModels ?? match.configuredModels
+            entries[i].effort = entries[i].effort ?? match.effort
+        }
+        agents = entries
     }
 
     public static func updateAvailability(

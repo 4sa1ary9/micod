@@ -5,6 +5,7 @@ import SwiftUI
 struct ChainView: View {
     let model: AppModel
     let chain: ChainDetail
+    var compact = false
 
     private enum Presentation: Hashable { case tree, timeline }
 
@@ -22,38 +23,42 @@ struct ChainView: View {
             Divider()
             switch presentation {
             case .tree:
-                CallTree(model: model, chain: chain)
+                CallTree(model: model, chain: chain, compact: compact)
             case .timeline:
-                Swimlane(model: model, chain: chain)
+                Swimlane(model: model, chain: chain, compact: compact)
             }
         }
-        .navigationTitle("链路")
+        .navigationTitle(compact ? "micod" : "链路")
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 9) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
+            if compact {
+                HStack {
                     title
-                    metadata
-                    Spacer(minLength: 0)
+                    Spacer()
+                    Button("展开", systemImage: "arrow.up.left.and.arrow.down.right") {
+                        model.openChain(id: chain.summary.id, taskID: chain.nodes.first {
+                            chain.sessionID(for: $0.id) == model.sessionID
+                        }?.rounds.last?.id)
+                    }.labelStyle(.iconOnly).help("展开链路视图")
+                }
+                HStack {
+                    let status = StatusGlyph.Status.chain(chain.summary.status)
+                    StatusGlyph(status: status)
+                    Text(status.appearance.name).font(.caption)
+                    Spacer()
                     viewPicker
                 }
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack(spacing: 12) {
-                        title
-                        Spacer(minLength: 0)
-                        viewPicker
-                    }
-                    metadata
-                }
+            } else {
+                fullHeader
             }
             if let id = chain.pendingPlanID {
                 HStack(spacing: 7) {
                     StatusGlyph(status: .pendingPlan)
                     Text("方案待确认").foregroundStyle(.orange)
                     Spacer()
-                    Button("审核…") {
+                    Button("审核方案") {
                         AppDelegate.activate()
                         openWindow(id: "plan", value: id)
                     }
@@ -64,6 +69,25 @@ struct ChainView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
+    }
+
+    private var fullHeader: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                title
+                metadata
+                Spacer(minLength: 0)
+                viewPicker
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 12) {
+                    title
+                    Spacer(minLength: 0)
+                    viewPicker
+                }
+                metadata
+            }
+        }
     }
 
     private var title: some View {
@@ -112,17 +136,18 @@ struct ChainView: View {
 private struct CallTree: View {
     let model: AppModel
     let chain: ChainDetail
+    var compact = false
     @State private var zoom: CGFloat = 1
 
-    private let nodeWidth: CGFloat = 200
-    private let nodeHeight: CGFloat = 78
-    private let columnWidth: CGFloat = 255
-    private let rowHeight: CGFloat = 94
-    private let margin: CGFloat = 16
+    private var nodeWidth: CGFloat { compact ? 132 : 200 }
+    private var nodeHeight: CGFloat { compact ? 66 : 78 }
+    private var columnWidth: CGFloat { compact ? 154 : 255 }
+    private var rowHeight: CGFloat { compact ? 76 : 94 }
+    private var margin: CGFloat { compact ? 10 : 16 }
 
     var body: some View {
         let layout = layout
-        ChainCanvas(size: layout.size, zoom: $zoom) { scale in
+        ChainCanvas(size: layout.size, zoom: $zoom, compact: compact) { scale in
             canvas(layout)
                 .frame(width: layout.size.width, height: layout.size.height)
                 .scaleEffect(scale, anchor: .topLeading)
@@ -204,12 +229,14 @@ private struct CallTree: View {
         id: String?, agent: String?, title: String, status: StatusGlyph.Status,
         rounds: Int = 0, deviation: String? = nil, peers: [String] = []
     ) -> some View {
-        let selected = model.selectedNodeID == id
+        let session = chain.sessionID(for: id)
+        let selected = compact ? model.sessionID == session : model.selectedNodeID == id
         let shape = RoundedRectangle(cornerRadius: 8)
         let border = selected ? Color.accentColor : Color(nsColor: .separatorColor)
-        let hints = ([title] + [deviation].compactMap { $0 } + peers).joined(separator: "\n")
+        let prompt = chain.nodes.first { $0.id == id }?.rounds.last?.prompt
+        let hints = ([prompt ?? title] + [deviation].compactMap { $0 } + peers).joined(separator: "\n")
         return Button {
-            model.selectNode(id)
+            if compact { model.openSession(session) } else { model.selectNode(id) }
         } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 5) {
@@ -251,6 +278,7 @@ private struct CallTree: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(compact && session == nil)
         .help(hints)
     }
 
@@ -273,6 +301,7 @@ struct ChainCanvas<Content: View>: View {
     let size: CGSize
     @Binding var zoom: CGFloat
     var fixedWidth: CGFloat? = nil
+    var compact = false
     @ViewBuilder let content: (CGFloat) -> Content
     @GestureState private var magnification: CGFloat = 1
 
@@ -286,16 +315,18 @@ struct ChainCanvas<Content: View>: View {
             let minimum = fixedWidth == nil ? 0.5 : min(0.5, fit)
             let maximum: CGFloat = fixedWidth == nil ? 2 : 8
             ScrollView([.horizontal, .vertical]) {
-                content(max(minimum, min(maximum, zoom * magnification)))
+                let fitted = fixedWidth == nil ? max(0.7, min(1, viewport.size.width / size.width)) : fit
+                content(compact ? fitted * zoom * magnification : max(minimum, min(maximum, zoom * magnification)))
                     .frame(minWidth: viewport.size.width, minHeight: viewport.size.height, alignment: .topLeading)
             }
             .simultaneousGesture(
                 MagnifyGesture()
                     .updating($magnification) { value, state, _ in state = value.magnification }
-                    .onEnded { zoom = max(minimum, min(maximum, zoom * $0.magnification)) }
+                    .onEnded { zoom = max(compact ? 0.5 : minimum, min(maximum, zoom * $0.magnification)) }
             )
             .toolbar {
-                ToolbarItemGroup {
+                if !compact {
+                    ToolbarItemGroup {
                     Button {
                         zoom = max(minimum, min(maximum, fit))
                     } label: {
@@ -308,6 +339,7 @@ struct ChainCanvas<Content: View>: View {
                         Label("实际大小", systemImage: "1.magnifyingglass")
                     }
                     .help("实际大小")
+                    }
                 }
             }
         }
@@ -316,6 +348,16 @@ struct ChainCanvas<Content: View>: View {
 }
 
 extension ChainDetail {
+    func sessionID(for nodeID: String?) -> String? {
+        if let nodeID {
+            guard let node = nodes.first(where: { $0.id == nodeID }),
+                  let id = node.rounds.compactMap(\.childSessionId).last else { return nil }
+            return "\(node.agent):\(id)"
+        }
+        guard let rootAgent, let rootSessionID else { return nil }
+        return "\(rootAgent):\(rootSessionID)"
+    }
+
     @MainActor
     func deviationDescription(for node: ChainNode, model: AppModel) -> String? {
         switch node.deviation {

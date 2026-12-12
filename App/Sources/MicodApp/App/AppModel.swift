@@ -33,6 +33,7 @@ final class AppModel {
     private(set) var installedAgents: Set<String> = []
     private(set) var hits: [SessionSearchHit] = []
     private(set) var reading: ReadingSession?
+    var drafts: [String: SessionDraft] = [:]
     private(set) var terminals: [String: SessionTerminal] = [:]
     private(set) var sessionID = UserDefaults.standard.string(forKey: "selectedSession")
     private(set) var agent = UserDefaults.standard.string(forKey: "selectedAgent")
@@ -102,7 +103,40 @@ final class AppModel {
         agents[id]?.name ?? id
     }
 
-    func openTerminal(for session: Session, using agent: AgentDefinition, restart: Bool = false) throws {
+    func delegated(_ session: Session) -> Bool {
+        activeChains.contains { chain in
+            chain.tasks.contains { $0.status == .running && $0.agent == session.agent && $0.childSessionID == session.nativeID }
+        }
+    }
+
+    func resumeBlocked(_ session: Session) -> String? {
+        if delegated(session) { return "委派任务正在使用此会话" }
+        if drafts[session.id]?.running != nil { return "本轮正在运行" }
+        if session.agent == "claude", session.parentSessionID != nil { return "Claude 子代理不支持单独续接" }
+        guard let agent = agents[session.agent], agent.enabled else { return "Agent 未启用" }
+        if !agent.available { return agent.unavailableReason }
+        var directory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: session.cwd, isDirectory: &directory), directory.boolValue else {
+            return "工作目录已不存在"
+        }
+        return nil
+    }
+
+    func resume(_ session: Session, system: Bool = false, restart: Bool = false) {
+        guard resumeBlocked(session) == nil, let agent = agents[session.agent] else { return }
+        if system {
+            Task {
+                do { try await TerminalLauncher.resume(session, using: agent) }
+                catch { report(error) }
+            }
+            return
+        }
+        if sessionID != session.id { openSession(session.id) }
+        do { try openTerminal(for: session, using: agent, restart: restart) }
+        catch { report(error) }
+    }
+
+    private func openTerminal(for session: Session, using agent: AgentDefinition, restart: Bool = false) throws {
         if let terminal = terminals[session.id], !restart || terminal.isRunning {
             terminal.isShowing = true
             terminal.focus()

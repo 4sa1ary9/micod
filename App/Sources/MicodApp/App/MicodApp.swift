@@ -133,12 +133,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let terminals = model?.terminals.values.filter(\.isRunning), !terminals.isEmpty else {
-            return .terminateNow
-        }
+        guard let model else { return .terminateNow }
+        let terminals = model.terminals.values.filter(\.isRunning)
+        let sends = model.drafts.values.compactMap(\.running)
+        guard !terminals.isEmpty || !sends.isEmpty else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "退出 micod？"
-        alert.informativeText = "还有 \(terminals.count) 个内置终端在运行，退出会结束它们。"
+        alert.informativeText = "还有 \(terminals.count) 个内置终端和 \(sends.count) 轮消息在运行，退出会结束它们。"
         alert.alertStyle = .warning
         alert.addButton(withTitle: "退出")
         alert.addButton(withTitle: "取消")
@@ -146,6 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
         do {
             for terminal in terminals { try terminal.terminate() }
+            for send in sends { send.stop() }
             return .terminateNow
         } catch {
             NSAlert(error: error).runModal()

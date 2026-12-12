@@ -6,7 +6,7 @@ struct ReadingSession: Sendable {
     let session: Session
     let parent: Session?
     let children: [Session]
-    let chain: SessionChain?
+    let chain: ChainDetail?
     let turns: [TranscriptTurn]
 
     static func load(id: String, library: SessionLibrary) throws -> Self? {
@@ -15,7 +15,8 @@ struct ReadingSession: Sendable {
         let children = try library.childSessions(of: id)
         let messages = try library.messages(sessionID: id)
         let chain = try library.sessionChains(sessionIDs: [id])[id]
-        return Self(session: session, parent: parent, children: children, chain: chain, turns: TranscriptTurn.group(messages))
+        return Self(session: session, parent: parent, children: children,
+                    chain: try chain.flatMap { try library.chainDetail(id: $0.chainID) }, turns: TranscriptTurn.group(messages))
     }
 }
 
@@ -104,7 +105,7 @@ struct SessionReader: View {
     var showsHeader = true
 
     @AppStorage("showThinking") private var showThinking = false
-    @AppStorage(TerminalDestination.preferenceKey) private var terminalDestination = TerminalDestination.embedded
+    @AppStorage("showOrchestration") private var showPanel = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var childrenExpanded = false
     @State private var expandedTurns: [Int: Bool] = [:]
@@ -121,34 +122,42 @@ struct SessionReader: View {
         return (jump, turn)
     }
 
-    private var isRunning: Bool {
-        guard let chain = reading.chain, let taskID = chain.taskID else { return false }
-        return model.activeChains.first { $0.id == chain.chainID }?.tasks
-            .contains { $0.id == taskID && $0.status == .running } == true
-    }
-
-    private var terminal: SessionTerminal? { model.terminals[reading.session.id] }
-
-    private var resumableAgent: AgentDefinition? {
-        let session = reading.session
-        guard let agent = model.agents[session.agent], !agent.terminalResume.isEmpty,
-              session.agent != "claude" || session.parentSessionID == nil else { return nil }
-        return agent
-    }
+    private var session: Session { reading.session }
+    private var terminal: SessionTerminal? { model.terminals[session.id] }
+    private var draft: SessionDraft? { model.drafts[session.id] }
+    private var turns: [TranscriptTurn] { draft?.turns(in: reading) ?? reading.turns }
 
     var body: some View {
         VStack(spacing: 0) {
-            if terminal != nil || (!showsHeader && resumableAgent != nil) {
-                terminalControls
-            }
             if let terminal, terminal.isShowing {
-                SessionTerminalPane(terminal: terminal, agentName: model.agentName(reading.session.agent),
-                                    canRestart: !isRunning && resumableAgent != nil,
-                                    onRestart: { resume(in: .embedded, restart: true) },
-                                    onClose: { model.closeTerminal(for: reading.session.id) }, onError: model.report)
+                SessionTerminalPane(terminal: terminal, agentName: model.agentName(session.agent),
+                                    canRestart: model.resumeBlocked(session) == nil,
+                                    onRestart: { model.resume(session, restart: true) },
+                                    onClose: { model.closeTerminal(for: session.id) }, onError: model.report)
             } else {
-                transcript
+                controls
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        transcript
+                        if let draft { SessionComposer(app: model, reading: reading, draft: draft) }
+                    }
+                    if showPanel, !model.showingChain, let chain = reading.chain {
+                        Divider()
+                        ChainView(model: model, chain: chain, compact: true)
+                            .frame(minWidth: 300, idealWidth: 320, maxWidth: 340)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
             }
+        }
+        .task {
+            guard draft == nil else { return }
+            do {
+                let settings = try MicodSettings.load()
+                let draft = SessionDraft()
+                draft.permission = settings.permissionOverrides[session.agent] ?? settings.permissionMode
+                model.drafts[session.id] = draft
+            } catch { model.report(error) }
         }
         .onChange(of: target?.jump, initial: true) { _, jump in
             if jump != nil { terminal?.isShowing = false }
@@ -169,26 +178,49 @@ struct SessionReader: View {
         }
     }
 
-    private var terminalControls: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                if let terminal {
-                    Picker("会话视图", selection: Binding(get: { terminal.isShowing }, set: { terminal.isShowing = $0 })) {
-                        Text("阅读").tag(false)
-                        Text("终端").tag(true)
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 128)
-                }
-                Spacer(minLength: 0)
-                resumeMenu
+    private var controls: some View {
+        HStack(spacing: 8) {
+            if draft?.running != nil {
+                ProgressView().controlSize(.mini)
+                Text("运行中").foregroundStyle(.secondary)
             }
-            .controlSize(.small)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            Divider()
+            Spacer(minLength: 0)
+            if let terminal {
+                Button {
+                    terminal.isShowing = true
+                    terminal.focus()
+                } label: {
+                    Label(terminal.isRunning ? "终端运行中" : "终端已退出", systemImage: "terminal")
+                }
+                .buttonBorderShape(.capsule)
+            }
+            if !model.showingChain, let chain = reading.chain {
+                Button { showPanel.toggle() } label: {
+                    HStack(spacing: 6) {
+                        AgentStack(agents: [chain.rootAgent].compactMap { $0 } + chain.nodes.map(\.agent), model: model)
+                        Text(chain.summary.title).lineLimit(1).frame(maxWidth: 160)
+                        if chain.summary.status == .running { ProgressView().controlSize(.mini) }
+                        if chain.pendingPlanID != nil || chain.summary.status == .failed {
+                            Circle().fill(chain.pendingPlanID != nil ? Color.orange : Color.red).frame(width: 7, height: 7)
+                        }
+                    }.padding(.vertical, 2)
+                }
+                .buttonBorderShape(.capsule)
+                .help(showPanel ? "收起编排" : "显示编排")
+            }
+            Menu {
+                TerminalActions(model: model, session: session)
+                Button("在 Finder 中显示原文件") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: session.sourcePath)])
+                }.disabled(!FileManager.default.fileExists(atPath: session.sourcePath))
+            } label: {
+                Label("更多操作", systemImage: "ellipsis")
+            }
+            .labelStyle(.iconOnly).menuIndicator(.hidden).fixedSize()
         }
+        .font(.callout)
+        .controlSize(.small)
+        .padding(.horizontal, 16).padding(.top, 10)
     }
 
     private var transcript: some View {
@@ -207,19 +239,25 @@ struct SessionReader: View {
                             Text("暂不支持读取 Antigravity 的会话正文")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
-                        } else if reading.turns.isEmpty {
+                        } else if turns.isEmpty {
                             Text("没有可显示的消息").foregroundStyle(.secondary)
                         } else {
-                            ForEach(reading.turns) { turn in
+                            ForEach(turns) { turn in
                                 turnView(turn, width: width, proxy: proxy)
                                     .id(Anchor.turn(turn.id))
                             }
                         }
+                        if let error = draft?.error {
+                            Text(error).foregroundStyle(.red).textSelection(.enabled)
+                        }
+                        Color.clear.frame(height: 1).id("bottom")
                     }
                     .frame(width: width, alignment: .leading)
                     .padding(.vertical, 20)
                     .frame(maxWidth: .infinity)
                 }
+                .onChange(of: draft?.turn?.replies.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+                .onChange(of: draft?.error) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
                 .task(id: target?.jump) { await revealTarget(using: proxy) }
             }
         }
@@ -253,12 +291,6 @@ struct SessionReader: View {
             .font(.caption)
             .foregroundStyle(.secondary)
 
-            ViewThatFits(in: .horizontal) {
-                actions(session).fixedSize(horizontal: true, vertical: false)
-                actions(session).labelStyle(.iconOnly)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
             Divider()
         }
     }
@@ -277,64 +309,6 @@ struct SessionReader: View {
             }
         }
         .lineLimit(1)
-    }
-
-    private func actions(_ session: Session) -> some View {
-        HStack(spacing: 6) {
-            if terminal == nil {
-                resumeMenu
-            }
-            Button {
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: session.sourcePath)])
-            } label: {
-                Label("在 Finder 中显示原文件", systemImage: "folder")
-            }
-            .disabled(!FileManager.default.fileExists(atPath: session.sourcePath))
-            .help(session.sourcePath.isEmpty ? "在 Finder 中显示原文件" : session.sourcePath)
-            if let chain = reading.chain, !(model.showingChain && model.chain?.summary.id == chain.chainID) {
-                Button {
-                    model.openChain(id: chain.chainID, taskID: chain.taskID)
-                } label: {
-                    Label("所属链路", systemImage: "arrow.branch")
-                }
-                .help("所属链路：\(chain.title)")
-                .accessibilityLabel("所属链路：\(chain.title)")
-            }
-        }
-    }
-
-    @ViewBuilder private var resumeMenu: some View {
-        if resumableAgent != nil {
-            HStack(spacing: 0) {
-                Menu {
-                    Button("在内置终端打开") { resume(in: .embedded) }
-                    Button("在系统终端打开") { resume(in: .system) }
-                } label: {
-                    Label("在终端继续", systemImage: "terminal")
-                } primaryAction: {
-                    resume(in: terminalDestination)
-                }
-                .menuStyle(.borderedButton)
-                .fixedSize()
-                .disabled(isRunning)
-            }
-            .help(isRunning ? "任务运行中，结束后才能在终端继续" : "在终端继续")
-        }
-    }
-
-    private func resume(in destination: TerminalDestination, restart: Bool = false) {
-        guard !isRunning, let agent = resumableAgent else { return }
-        let session = reading.session
-        switch destination {
-        case .embedded:
-            do { try model.openTerminal(for: session, using: agent, restart: restart) }
-            catch { model.report(error) }
-        case .system:
-            Task {
-                do { try await TerminalLauncher.resume(session, using: agent) }
-                catch { model.report(error) }
-            }
-        }
     }
 
     private var children: some View {
@@ -363,7 +337,7 @@ struct SessionReader: View {
     }
 
     private func finalReply(for turn: TranscriptTurn) -> SessionMessage? {
-        if turn.id == reading.turns.last?.id && isRunning { return nil }
+        if turn.id == reading.turns.last?.id && model.delegated(session) { return nil }
         return turn.finalReply
     }
 
@@ -592,4 +566,31 @@ private struct UserMessageBubble: View {
 private func messageTime(_ value: TimeInterval) -> String {
     value > 0 && value.isFinite
         ? Date(timeIntervalSince1970: value).formatted(date: .abbreviated, time: .standard) : "—"
+}
+
+struct TerminalActions: View {
+    let model: AppModel
+    let session: Session
+
+    var body: some View {
+        Group {
+            Button("在内置终端打开") { model.resume(session) }
+            Button("在系统终端打开") { model.resume(session, system: true) }
+        }
+        .disabled(model.resumeBlocked(session) != nil || model.agents[session.agent]?.terminalResume.isEmpty != false)
+    }
+}
+
+struct AgentStack: View {
+    let agents: [String]
+    let model: AppModel
+
+    var body: some View {
+        HStack(spacing: -5) {
+            ForEach(Array(NSOrderedSet(array: agents).array.prefix(4).compactMap { $0 as? String }), id: \.self) { id in
+                AgentBadge(agent: id, model: model, size: 15)
+                    .padding(2).background(.background, in: Circle())
+            }
+        }
+    }
 }

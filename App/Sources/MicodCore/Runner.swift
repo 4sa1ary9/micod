@@ -39,17 +39,12 @@ public enum Runner {
             let descriptor = open(logURL.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)
             guard descriptor >= 0 else { throw posixError("打开任务日志") }
             let log = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-            let input = Pipe()
-            let output = Pipe()
-            let inputWriter = input.fileHandleForWriting
-            guard fcntl(inputWriter.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
-                throw posixError("配置 Agent 标准输入")
-            }
+            let pipes = try AgentPipes()
             let started = try store.write { db in
                 guard try TaskRecord.require(db, task.id).status == .queued else { return false }
                 agentPID = try spawnAgent(
                     executable: executable.path, arguments: arguments, environment: childEnvironment, cwd: task.cwd,
-                    stdio: [input.fileHandleForReading, output.fileHandleForWriting, log],
+                    stdio: pipes.stdio(log),
                     newGroup: runnerGroup == nil
                 )
                 let concurrent = try String.fetchOne(db, sql: """
@@ -70,21 +65,7 @@ public enum Runner {
             }
             guard started else { return }
             previousStatus = .running
-            try input.fileHandleForReading.close()
-            try output.fileHandleForWriting.close()
-
             let prompt = sessionID == nil && !preamble.isEmpty ? "\(preamble)\n\n\(task.prompt)" : task.prompt
-            let inputGroup = DispatchGroup()
-            let inputError = OSAllocatedUnfairLock(initialState: String?.none)
-            DispatchQueue.global().async(group: inputGroup) {
-                defer { try? inputWriter.close() }
-                do {
-                    try inputWriter.write(contentsOf: Data(prompt.utf8))
-                } catch {
-                    inputError.withLock { $0 = error.localizedDescription }
-                }
-            }
-
             var final: String?
             var reportedError: String?
             var lastActivity: ContinuousClock.Instant?
@@ -113,6 +94,7 @@ public enum Runner {
                             }
                             lastActivity = now
                         }
+                    case .text: break
                     case .final(let text): final = text
                     case .error(let message): reportedError = message
                     }
@@ -120,21 +102,16 @@ public enum Runner {
             }
 
             // stderr appends directly to the log so it cannot block on a full pipe.
-            try readLines(output.fileHandleForReading) { line in
-                try log.write(contentsOf: line)
-                try accept(parser.parse(line))
-            }
-            try accept(parser.finish())
+            let inputError = try pipes.exchange(prompt, parser: &parser, log: log, accept: accept)
             let status = try waitForAgent(agentPID)
             agentPID = 0
-            inputGroup.wait()
             if status == 0, let final {
                 outcome = (final, nil)
             } else if let reportedError {
                 outcome = (nil, reportedError)
             } else {
                 let tail = try logTail(logURL)
-                let reason = inputError.withLock { $0 }.map { "写入 Agent 标准输入失败：\($0)" }
+                let reason = inputError.map { "写入 Agent 标准输入失败：\($0)" }
                     ?? "Agent 未返回最终回复（退出状态 \(status)）"
                 outcome = (nil, tail.isEmpty ? reason : tail)
             }
@@ -146,6 +123,111 @@ public enum Runner {
             outcome = (nil, error.localizedDescription)
         }
         try store.finish(task: task, from: previousStatus, result: outcome.result, error: outcome.error)
+    }
+
+    private struct AgentPipes {
+        let input = Pipe()
+        let output = Pipe()
+
+        init() throws {
+            guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+                throw posixError("配置 Agent 标准输入")
+            }
+        }
+
+        func stdio(_ stderr: FileHandle) -> [FileHandle] {
+            [input.fileHandleForReading, output.fileHandleForWriting, stderr]
+        }
+
+        func exchange(_ prompt: String, parser: inout OutputParser, log: FileHandle? = nil,
+                      accept: ([OutputEvent]) throws -> Void) throws -> String? {
+            try input.fileHandleForReading.close()
+            try output.fileHandleForWriting.close()
+            let writer = input.fileHandleForWriting
+            let group = DispatchGroup()
+            let failure = OSAllocatedUnfairLock(initialState: String?.none)
+            DispatchQueue.global().async(group: group) {
+                defer { try? writer.close() }
+                do { try writer.write(contentsOf: Data(prompt.utf8)) }
+                catch { failure.withLock { $0 = error.localizedDescription } }
+            }
+            try readLines(output.fileHandleForReading) { line in
+                try log?.write(contentsOf: line)
+                try accept(parser.parse(line))
+            }
+            try accept(parser.finish())
+            group.wait()
+            return failure.withLock { $0 }
+        }
+    }
+
+    /// App 直接运行一轮，不创建任务，也不继承调用方的委派上下文。
+    public final class Turn: Sendable {
+        private let process = OSAllocatedUnfairLock(initialState: (pid: pid_t(0), stopped: false))
+
+        public init() {}
+
+        public func stop() {
+            process.withLock {
+                $0.stopped = true
+                if $0.pid > 0 { kill(-$0.pid, SIGTERM) }
+            }
+        }
+
+        public func run(agent: AgentDefinition, cwd: String, sessionID: String?, prompt: String,
+                        permission: PermissionMode, model: String? = nil, effort: String? = nil,
+                        environment: [String: String] = ProcessInfo.processInfo.environment,
+                        onEvent: (OutputEvent) -> Void = { _ in }) throws -> String {
+            guard agent.available else { throw MicodError(agent.unavailableReason ?? "Agent 未启用") }
+            let executable = try agent.executableURL()
+            let args = try agent.arguments(cwd: cwd, sessionID: sessionID, permission: permission.rawValue,
+                                           model: model, effort: effort)
+            var parser = try OutputParser(output: agent.output)
+            let pipes = try AgentPipes()
+            let errors = Pipe()
+            let env = environment.filter { !["MICOD_CHAIN_ID", "MICOD_TASK_ID", "MICOD_DEPTH", "MICOD_AGENT"].contains($0.key) }
+            let pid = try process.withLock { state in
+                guard !state.stopped else { throw MicodError("本轮已停止") }
+                state.pid = try spawnAgent(executable: executable.path, arguments: args, environment: env, cwd: cwd,
+                                           stdio: pipes.stdio(errors.fileHandleForWriting), newGroup: true)
+                return state.pid
+            }
+            defer { process.withLock { $0.pid = 0 } }
+            let tail = OSAllocatedUnfairLock(initialState: Data())
+            let group = DispatchGroup()
+            var final: String?
+            var failure: String?
+            let status: Int32
+            do {
+                try errors.fileHandleForWriting.close()
+                DispatchQueue.global().async(group: group) {
+                    while true {
+                        let data = errors.fileHandleForReading.availableData
+                        if data.isEmpty { return }
+                        tail.withLock { $0 = ($0 + data).suffix(8192) }
+                    }
+                }
+                let inputError = try pipes.exchange(prompt, parser: &parser) { events in
+                    for event in events {
+                        if case let .final(text) = event { final = text }
+                        if case let .error(text) = event { failure = text }
+                        onEvent(event)
+                    }
+                }
+                if let inputError { failure = "写入消息失败：\(inputError)" }
+                group.wait()
+                status = try waitForAgent(pid)
+            } catch {
+                kill(-pid, SIGTERM)
+                _ = try? waitForAgent(pid)
+                throw error
+            }
+            if status == 0, let final, !process.withLock({ $0.stopped }) { return final }
+            let stderr = tail.withLock { String(decoding: $0, as: UTF8.self) }
+            let summary = process.withLock { $0.stopped } ? "本轮已停止" : failure ?? "Agent 未返回最终回复"
+            let lines = stderr.split(whereSeparator: \.isNewline).suffix(5).joined(separator: "\n")
+            throw MicodError("\(summary)（退出码 \(status)）" + (lines.isEmpty ? "" : "\n\(lines.suffix(2000))"))
+        }
     }
 
     // The kernel can reuse a process group ID after the original task exits.

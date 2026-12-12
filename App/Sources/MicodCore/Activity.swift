@@ -4,6 +4,7 @@ import GRDB
 public struct ActiveTask: Identifiable, Sendable {
     public let id: String
     public let parentID: String?
+    public let childSessionID: String?
     public let agent: String
     public let title: String
     public let status: TaskStatus
@@ -21,7 +22,7 @@ extension SessionLibrary {
         try store.pool.read { db in
             let rows = try Row.fetchAll(db, sql: """
                 SELECT c.id AS chain_id, c.workspace_id, c.title AS chain_title,
-                       t.id, t.parent_task_id, t.agent, t.status, t.prompt,
+                       t.id, t.parent_task_id, t.child_session_id, t.agent, t.status, t.prompt,
                        NULLIF(json_extract(node.value, '$.title'), '') AS node_title
                 FROM chain AS c JOIN task AS t ON t.chain_id = c.id
                 LEFT JOIN plan AS p ON p.id = (
@@ -43,7 +44,8 @@ extension SessionLibrary {
                 let prompt: String = row["prompt"]
                 let firstLine = prompt.prefix(while: { !$0.isNewline }).prefix(30)
                 let title = (row["node_title"] as String?) ?? (firstLine.isEmpty ? "未命名任务" : String(firstLine))
-                let task = ActiveTask(id: row["id"], parentID: row["parent_task_id"], agent: row["agent"],
+                let task = ActiveTask(id: row["id"], parentID: row["parent_task_id"],
+                                      childSessionID: row["child_session_id"], agent: row["agent"],
                                       title: title, status: row["status"])
                 chains[chains.count - 1].tasks.append(task)
             }

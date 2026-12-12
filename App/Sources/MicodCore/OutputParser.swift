@@ -1,8 +1,9 @@
 import Foundation
 
-enum OutputEvent: Equatable {
+public enum OutputEvent: Equatable, Sendable {
     case session(String)
     case activity(String)
+    case text(String)
     case final(String)
     case error(String)
 }
@@ -51,6 +52,9 @@ struct OutputParser {
         case "assistant":
             let message = json["message"] as? [String: Any]
             for block in message?["content"] as? [[String: Any]] ?? [] {
+                if block["type"] as? String == "text", let text = block["text"] as? String {
+                    events.append(.text(text))
+                }
                 guard block["type"] as? String == "tool_use", let name = block["name"] as? String else { continue }
                 let input = block["input"] as? [String: Any] ?? [:]
                 if !input.isEmpty, let data = try? JSONSerialization.data(withJSONObject: input, options: .sortedKeys) {
@@ -88,6 +92,7 @@ struct OutputParser {
                 let isFinal = item?["phase"] as? String == "final_answer"
                 if isFinal || codexMessage?.isFinal != true {
                     codexMessage = (text, isFinal)
+                    return [.text(text)]
                 }
             }
         case "turn.completed":
@@ -111,7 +116,10 @@ struct OutputParser {
         case "step_start":
             opencodeText = ""
         case "text":
-            opencodeText += part?["text"] as? String ?? ""
+            if let text = part?["text"] as? String {
+                opencodeText += text
+                events.append(.text(text))
+            }
         case "step_finish":
             if part?["reason"] as? String == "stop" { events.append(.final(opencodeText)) }
         case "error":
