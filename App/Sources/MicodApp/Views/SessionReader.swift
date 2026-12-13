@@ -107,6 +107,8 @@ struct SessionReader: View {
 
     @AppStorage("showOrchestration") private var showPanel = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showingChart = false
+    @State private var chartOnRight = false
     @State private var childrenExpanded = false
     @State private var expandedTurns: Set<Int> = []
     @State private var expandedEntries: Set<Int> = []
@@ -133,32 +135,34 @@ struct SessionReader: View {
             } else {
                 GeometryReader { viewport in
                     let width = viewport.size.width
-                    let chain = showPanel && !model.showingChain ? reading.chain : nil
-                    let stacked = chain != nil && width < 750
-                    let margin = (width - 760) / 2
-                    let cardWidth = stacked ? 304 : min(326, max(270, margin - 44))
-                    // 给浮卡留独立空间，滚动条也要避开它。先消耗左侧留白，再缩窄正文。
-                    let right = chain == nil || stacked ? 0 : cardWidth + 24
-                    let left = min(right, max(0, width - 800 - right))
+                    let cardWidth = min(324, (width - 760) / 2 - 40)
+                    let narrow = cardWidth < 236
                     VStack(spacing: 0) {
-                        if let chain {
-                            panel(chain, width: cardWidth)
-                                .frame(height: stacked ? nil : 0, alignment: .top)
-                                .zIndex(1)
-                        }
-                        VStack(spacing: 0) {
-                            transcript(width: min(760, width - left - right - 40))
-                            if let draft { SessionComposer(app: model, reading: reading, draft: draft) }
-                        }
-                        .padding(.leading, left)
-                        .padding(.trailing, right)
+                        transcript(width: min(760, width - 40))
+                        if let draft { SessionComposer(app: model, reading: reading, draft: draft) }
                     }
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: showPanel)
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: stacked)
-                }
-                .toolbar {
-                    if !model.showingChain, reading.chain != nil || draft?.running != nil {
-                        ToolbarItem(placement: .primaryAction) { controls }
+                    .overlay(alignment: .topTrailing) {
+                        if showPanel, !model.showingChain, let chain = reading.chain {
+                            if narrow {
+                                // 弹窗锚在阅读区边缘，给正文留出完整的阅读宽度。
+                                Color.clear.frame(width: 1, height: 1)
+                                    .popover(isPresented: $showingChart, arrowEdge: chartOnRight ? .trailing : .leading) {
+                                        ChainView(model: model, chain: chain, compact: true, chartOnly: true)
+                                            .frame(width: chartOnRight ? 300 : 240)
+                                    }
+                                    .padding(.top, 124)
+                                    .frame(maxWidth: .infinity, alignment: chartOnRight ? .trailing : .leading)
+                            } else {
+                                panel(chain, width: cardWidth)
+                            }
+                        }
+                    }
+                    .onChange(of: narrow) { showingChart = false }
+                    .animation(panelAnimation, value: showPanel)
+                    .toolbar {
+                        if !model.showingChain, reading.chain != nil || draft?.running != nil {
+                            ToolbarItem(placement: .primaryAction) { controls(narrow: narrow) }
+                        }
                     }
                 }
             }
@@ -171,28 +175,58 @@ struct SessionReader: View {
         }
     }
 
+    private var panelAnimation: Animation? {
+        reduceMotion ? nil : .smooth(duration: 0.22)
+    }
+
     private func panel(_ chain: ChainDetail, width: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         return ChainView(model: model, chain: chain, compact: true)
             .frame(width: width)
             .fixedSize(horizontal: false, vertical: true)
-            .background(Color(nsColor: .controlBackgroundColor), in: shape)
+            .background(.regularMaterial, in: shape)
+            .background(.background.opacity(0.6), in: shape)
             .clipShape(shape)
             .overlay { shape.strokeBorder(.primary.opacity(0.08)).allowsHitTesting(false) }
-            .shadow(color: .black.opacity(0.09), radius: 12, y: 4)
-            .padding(.trailing, 16).padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .transition(.opacity.combined(with: .offset(y: -6)))
+            .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
+            .shadow(color: .black.opacity(0.06), radius: 2, y: 1)
+            .padding(.trailing, 26).padding(.top, 12)
+            .transition(.scale(scale: 0.92, anchor: .topTrailing).combined(with: .opacity))
     }
 
-    private var controls: some View {
+    private func controls(narrow: Bool) -> some View {
         HStack(spacing: 8) {
             if draft?.running != nil {
                 ProgressView().controlSize(.mini)
                 Text("运行中").foregroundStyle(.secondary)
             }
             if !model.showingChain, let chain = reading.chain {
-                Button { showPanel.toggle() } label: {
+                if narrow && showPanel {
+                    Button {
+                        if let window = NSApp.windows.first(where: { $0.frameAutosaveName == "micod-main" }),
+                           let screen = window.screen {
+                            chartOnRight = screen.visibleFrame.maxX - window.frame.maxX >= 320
+                        }
+                        showingChart.toggle()
+                    } label: {
+                        HStack(spacing: 6) {
+                            StatusGlyph(status: .chain(chain.summary.status))
+                            Text(chain.summary.title).lineLimit(1).frame(maxWidth: 156)
+                            Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                                .rotationEffect(.degrees(showingChart ? 180 : 0))
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(.primary.opacity(0.06), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help(chain.summary.title)
+                    .accessibilityLabel(showingChart ? "折叠图表" : "展开图表")
+                    .transition(.scale(scale: 0.9, anchor: .trailing).combined(with: .opacity))
+                }
+                Button {
+                    showingChart = false
+                    showPanel.toggle()
+                } label: {
                     VStack(spacing: 3) {
                         ForEach(0..<2) { _ in
                             HStack(spacing: 3) {
@@ -215,6 +249,7 @@ struct SessionReader: View {
             }
         }
         .font(.callout)
+        .animation(panelAnimation, value: showPanel)
     }
 
     private func transcript(width: CGFloat) -> some View {

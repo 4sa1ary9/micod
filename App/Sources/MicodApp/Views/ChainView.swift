@@ -6,6 +6,7 @@ struct ChainView: View {
     let model: AppModel
     let chain: ChainDetail
     var compact = false
+    var chartOnly = false
 
     private enum Presentation: String { case tree, timeline }
 
@@ -23,22 +24,33 @@ struct ChainView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            if !compact {
-                Divider()
-                chart
-            } else if !collapsed {
-                VStack(spacing: 7) {
-                    viewPicker.controlSize(.small)
-                    chart
-                }
-                .padding(.horizontal, 6)
-                .padding(.bottom, 6)
-                .transition(.opacity.combined(with: .offset(y: -6)))
+        if chartOnly {
+            VStack(spacing: 8) {
+                pendingPlan
+                compactChart
             }
+            .padding(.top, 12)
+        } else {
+            VStack(spacing: 0) {
+                header
+                if !compact {
+                    Divider()
+                    chart
+                } else if !collapsed {
+                    compactChart.transition(.opacity.combined(with: .offset(y: -6)))
+                }
+            }
+            .navigationTitle(compact ? "micod" : "链路")
         }
-        .navigationTitle(compact ? "micod" : "链路")
+    }
+
+    private var compactChart: some View {
+        VStack(spacing: 7) {
+            viewPicker.controlSize(.small)
+            chart
+        }
+        .padding(.horizontal, 6)
+        .padding(.bottom, 6)
     }
 
     @ViewBuilder
@@ -79,22 +91,27 @@ struct ChainView: View {
             } else {
                 fullHeader
             }
-            if let id = chain.pendingPlanID {
-                HStack(spacing: 7) {
-                    StatusGlyph(status: .pendingPlan)
-                    Text("方案待确认").foregroundStyle(.orange)
-                    Spacer()
-                    Button("审核方案") {
-                        AppDelegate.activate()
-                        openWindow(id: "plan", value: id)
-                    }
-                    .controlSize(.small)
-                }
-                .font(.callout)
-            }
+            pendingPlan
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
+    }
+
+    @ViewBuilder
+    private var pendingPlan: some View {
+        if let id = chain.pendingPlanID {
+            HStack(spacing: 7) {
+                StatusGlyph(status: .pendingPlan)
+                Text("方案待确认").foregroundStyle(.orange)
+                Spacer()
+                Button("审核方案") {
+                    AppDelegate.activate()
+                    openWindow(id: "plan", value: id)
+                }
+                .controlSize(.small)
+            }
+            .font(.callout)
+        }
     }
 
     private var fullHeader: some View {

@@ -16,13 +16,50 @@ struct SessionSidebar: View {
     @State private var visibleCounts: [String: Int] = [:]
     @State private var chainExpansion = UserDefaults.standard.dictionary(forKey: "sidebarChainExpansion") as? [String: Bool] ?? [:]
 
+    @State private var workspaceOrder = UserDefaults.standard.stringArray(forKey: "sidebarWorkspaceOrder") ?? []
+    @State private var workspaceFrames: [String: CGRect] = [:]
+    @GestureState private var drag: (workspace: Workspace, point: CGPoint)?
+
     private var orderedWorkspaces: [Workspace] {
-        model.workspaces.sorted {
+        if !workspaceOrder.isEmpty {
+            let positions = Dictionary(uniqueKeysWithValues: workspaceOrder.enumerated().map { ($1, $0) })
+            return model.workspaces.sorted {
+                positions[$0.id, default: .max] < positions[$1.id, default: .max]
+            }
+        }
+        return model.workspaces.sorted {
             let lhs = model.sessionGroups[$0.id]?.first?.updatedAt ?? 0
             let rhs = model.sessionGroups[$1.id]?.first?.updatedAt ?? 0
             if lhs != rhs { return lhs > rhs }
             return $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt
         }
+    }
+
+    private func saveOrder(_ ids: [String]) {
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) { workspaceOrder = ids }
+        UserDefaults.standard.set(ids, forKey: "sidebarWorkspaceOrder")
+    }
+
+    private func insertion(at point: CGPoint, in workspaces: [Workspace]) -> Int? {
+        for (index, workspace) in workspaces.enumerated() {
+            if let frame = workspaceFrames[workspace.id], frame.contains(point) {
+                return point.y < frame.midY ? index : index + 1
+            }
+        }
+        return workspaceFrames["unassigned"]?.contains(point) == true ? workspaces.count : nil
+    }
+
+    private func reorder(_ workspace: Workspace) -> some Gesture {
+        DragGesture(minimumDistance: 5, coordinateSpace: .named("workspaceList"))
+            .updating($drag) { value, drag, _ in drag = (workspace, value.location) }
+            .onEnded { value in
+                let workspaces = orderedWorkspaces
+                var ids = workspaces.map(\.id)
+                guard let to = insertion(at: value.location, in: workspaces),
+                      let from = ids.firstIndex(of: workspace.id), to != from, to != from + 1 else { return }
+                ids.move(fromOffsets: IndexSet(integer: from), toOffset: to)
+                saveOrder(ids)
+            }
     }
 
     var body: some View {
@@ -54,16 +91,25 @@ struct SessionSidebar: View {
                             HStack {
                                 sectionTitle("工作区")
                                 Spacer()
+                                if !workspaceOrder.isEmpty {
+                                    Button("恢复按活动排序", systemImage: "arrow.counterclockwise") { saveOrder([]) }
+                                        .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+                                        .frame(width: 28, height: 28).help("恢复按活动排序")
+                                }
                                 Button("新建工作区", systemImage: "folder.badge.plus", action: newWorkspace)
                                     .disabled(model.isEditingWorkspaces)
                                     .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
                                     .frame(width: 28, height: 28).help("新建工作区")
                             }
                             .padding(.top, pins.isEmpty ? 0 : 10)
-                            ForEach(orderedWorkspaces) { workspace in
+                            let workspaces = orderedWorkspaces
+                            let position = drag.flatMap { insertion(at: $0.point, in: workspaces) }
+                            ForEach(Array(workspaces.enumerated()), id: \.element.id) { index, workspace in
                                 project(workspace, now: context.date)
+                                    .overlay(alignment: .top) { if position == index { insertionLine } }
                             }
                             project(nil, now: context.date)
+                                .overlay(alignment: .top) { if position == workspaces.count { insertionLine } }
                             if model.workspaces.isEmpty {
                                 SidebarButton { model.showSuggestions = true } label: {
                                     Label("从常用目录添加…", systemImage: "folder.badge.plus")
@@ -71,6 +117,17 @@ struct SessionSidebar: View {
                                         .foregroundStyle(.secondary)
                                 }
                             }
+                        }
+                    }
+                    .coordinateSpace(name: "workspaceList")
+                    .overlay(alignment: .topLeading) {
+                        if let drag {
+                            Label(drag.workspace.name, systemImage: "folder.fill")
+                                .lineLimit(1).padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(.regularMaterial, in: .rect(cornerRadius: 9))
+                                .shadow(color: .black.opacity(0.16), radius: 5, y: 2)
+                                .offset(x: 14, y: drag.point.y - 14)
+                                .allowsHitTesting(false)
                         }
                     }
                     .padding(.horizontal, 8)
@@ -112,10 +169,19 @@ struct SessionSidebar: View {
         } message: { session in
             Text("\(model.agentName(session.agent)) · \(session.title)\n\(model.agents[session.agent]?.deletionDescription(session) ?? "")")
         }
+        .onChange(of: model.workspaces.map(\.id)) { _, _ in
+            if !workspaceOrder.isEmpty { saveOrder(orderedWorkspaces.map(\.id)) }
+        }
         .onChange(of: model.searchFocusRequest) { _, _ in
             showingSearch = true
             searchFocused = true
         }
+    }
+
+    private var insertionLine: some View {
+        Capsule().fill(Color.accentColor).frame(height: 2)
+            .overlay(alignment: .leading) { Circle().fill(Color.accentColor).frame(width: 7, height: 7) }
+            .allowsHitTesting(false)
     }
 
     private var pinnedSessions: [SessionGroup.Node] {
@@ -250,7 +316,7 @@ struct SessionSidebar: View {
         let hovered = hoveredWorkspace == key
         return LazyVStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
-                Button {
+                let toggle = Button {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
                         visibleCounts[key] = nil
                         workspaceExpansion[key] = !expanded
@@ -268,6 +334,12 @@ struct SessionSidebar: View {
                 }
                 .accessibilityValue(expanded ? "已展开" : "已折叠")
                 .help(expanded ? "收起 \(name)" : "展开 \(name)")
+                if let workspace {
+                    toggle.highPriorityGesture(reorder(workspace))
+                        .opacity(drag?.workspace.id == id ? 0.4 : 1)
+                } else {
+                    toggle
+                }
                 if hovered, let workspace {
                     Menu { workspaceActions(workspace) } label: {
                         Image(systemName: "ellipsis").frame(width: 24, height: 24).contentShape(Rectangle())
@@ -311,6 +383,9 @@ struct SessionSidebar: View {
             }
         }
         .padding(.bottom, expanded && !groups.isEmpty ? 7 : 0)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("workspaceList")) } action: {
+            workspaceFrames[key] = $0
+        }
     }
 
     @ViewBuilder
