@@ -1,3 +1,0 @@
-{"type": "step_start", "sessionID": "ses_naming"}
-{"type": "text", "part": {"text": "{\"codex:one\": \"建议标题\"}"}}
-{"type": "step_finish", "part": {"reason": "stop"}}

@@ -205,17 +205,17 @@ private func fakeAgent(in home: TestHome, missing: Bool = false) throws -> [Stri
           exit
         fi
         /bin/cat > "$capture.stdin"
-        if [ "$1" = -p ]; then
+        if [ "$1" = -p ] && [ "${MICOD_TEST_SCENARIO:-}" != suggestion ]; then
           /bin/cat "$MICOD_TEST_FIXTURES/claude-tool.jsonl"
           exit
         fi
         case "${MICOD_TEST_SCENARIO:-}" in
           suggestion)
-            /bin/cat "$MICOD_TEST_FIXTURES/opencode-suggestion.jsonl"
+            /bin/cat "$MICOD_TEST_FIXTURES/claude-suggestion.jsonl"
             exit ;;
           naming)
             pwd > "$capture.cwd"
-            /bin/cat "$MICOD_TEST_FIXTURES/opencode-naming.jsonl"
+            /bin/cat "$MICOD_TEST_FIXTURES/codex-naming.jsonl"
             exit ;;
           error)
             /bin/cat "$MICOD_TEST_FIXTURES/codex-error.jsonl"
@@ -343,12 +343,13 @@ private func captured(in home: TestHome, _ id: String, _ suffix: String) throws 
     }
 }
 
-@Test func batchNamingUsesStartAndProtectsManualTitles() throws {
+@Test func batchNamingIsEphemeralAndProtectsManualTitles() throws {
     let home = TestHome()
     defer { home.remove() }
     var environment = try fakeAgent(in: home)
     environment["MICOD_TEST_SCENARIO"] = "naming"
-    let agent = try AgentRegistry(home: home.url).availableAgent("opencode")
+    let registry = try AgentRegistry(home: home.url)
+    let agent = try registry.availableAgent("codex")
     let library = try SessionLibrary(environment: environment)
     let store = library.store
     let message = String(repeating: "文", count: 700)
@@ -370,6 +371,7 @@ private func captured(in home: TestHome, _ id: String, _ suffix: String) throws 
     }
     let result = try library.generateTitles(using: agent, model: "test", environment: environment)
     #expect(result.count == 2)
+    #expect(throws: MicodError.self) { try registry.availableAgent("opencode").forNaming() }
     let input = try captured(in: home, "direct", "stdin")
     let json = try #require(input.split(separator: "\n").last)
     let items = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
@@ -381,10 +383,11 @@ private func captured(in home: TestHome, _ id: String, _ suffix: String) throws 
     #expect(chain["agent"] as? String == "codex")
     #expect(chain["plan"] as? String == "完整方案")
     #expect(chain["nodes"] as? [String] == ["claude · 检查测试"])
-    #expect(try captured(in: home, "direct", "args").split(separator: "\n") == [
-        "run", "--standalone", "--format", "json", "--auto", "-m", "test"
-    ])
     let cwd = try captured(in: home, "direct", "cwd").trimmingCharacters(in: .whitespacesAndNewlines)
+    #expect(try captured(in: home, "direct", "args") == [
+        "exec", "--json", "--skip-git-repo-check", "-C", store.namingDirectory.path, "--approve-for-me", "-m", "test",
+        "--ephemeral", "--disable", "hooks", "--disable", "plugins", "-"
+    ].joined(separator: "\n") + "\n")
     #expect(URL(fileURLWithPath: cwd).resolvingSymlinksInPath().path == store.namingDirectory.resolvingSymlinksInPath().path)
     #expect(try library.session(id: "codex:one")?.title == "梳理目录文件清单")
     #expect(try library.search("回复正文").first?.title == "梳理目录文件清单")
@@ -395,7 +398,12 @@ private func captured(in home: TestHome, _ id: String, _ suffix: String) throws 
     #expect(try library.generateTitles(using: agent, model: nil, environment: environment).count == 0)
     try library.rename(.session("codex:one"), title: "手动标题")
     environment["MICOD_TEST_SCENARIO"] = "suggestion"
-    let suggestion = try library.generateTitles(using: agent, model: nil, target: .session("codex:one"), environment: environment)
+    let claude = try registry.availableAgent("claude")
+    let suggestion = try library.generateTitles(using: claude, model: nil, target: .session("codex:one"), environment: environment)
+    #expect(try captured(in: home, "direct", "args").split(separator: "\n") == [
+        "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "auto",
+        "--no-session-persistence", "--settings", #"{"disableAllHooks":true}"#, "--strict-mcp-config"
+    ])
     #expect(suggestion.count == 0)
     #expect(suggestion.suggestion == "建议标题")
     #expect(try library.session(id: "codex:one")?.title == "手动标题")

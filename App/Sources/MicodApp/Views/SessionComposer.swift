@@ -200,7 +200,7 @@ struct SessionComposer: View {
     private var agent: AgentDefinition? { app.agents[session.agent] }
     private var reason: String? {
         if let reason = app.resumeBlocked(session) { return reason }
-        if app.terminals[session.id]?.isRunning == true { return "内置终端正在运行，请先结束终端再发送消息。" }
+        if app.terminals[session.id]?.isRunning == true { return "请在内置终端点击「返回对话」，待终端退出后再发送消息。" }
         if let agent {
             if session.nativeID.isEmpty && agent.start.isEmpty { return "\(agent.name) 不支持新建会话" }
             if !session.nativeID.isEmpty && agent.resume.isEmpty { return "\(agent.name) 不支持续接会话" }

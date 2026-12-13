@@ -5,21 +5,14 @@ import SwiftTerm
 
 @Observable @MainActor
 final class SessionTerminal: NSObject, @preconcurrency LocalProcessTerminalViewDelegate {
-    enum Status {
-        case running, ending, exited(Int32?)
-    }
-
     let view: LocalProcessTerminalView
     let cwd: String
-    private(set) var status = Status.running
-    var isShowing = true
+    private let onExit: (Int32?) -> Void
+    private(set) var isRunning = true
+    private(set) var isEnding = false
 
-    var isRunning: Bool {
-        if case .exited = status { return false }
-        return true
-    }
-
-    init(session: Session, agent: AgentDefinition) throws {
+    init(session: Session, agent: AgentDefinition, onExit: @escaping (Int32?) -> Void) throws {
+        self.onExit = onExit
         let command = try TerminalLauncher.command(for: session, using: agent)
         var environment = ProcessInfo.processInfo.environment
         let shell = environment["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
@@ -51,16 +44,17 @@ final class SessionTerminal: NSObject, @preconcurrency LocalProcessTerminalViewD
     }
 
     func terminate() throws {
-        guard isRunning else { return }
+        guard isRunning, !isEnding else { return }
         if kill(view.process.shellPid, SIGTERM) == -1, errno != ESRCH {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
-        status = .ending
+        isEnding = true
     }
 
     func processTerminated(source: TerminalView, exitCode: Int32?) {
         // SwiftTerm 1.10.1 returns waitpid status on macOS.
-        status = .exited(exitCode.map { status in
+        isRunning = false
+        onExit(isEnding ? nil : exitCode.map { status in
             let signal = status & 0x7f
             return signal == 0 ? (status >> 8) & 0xff : 128 + signal
         })

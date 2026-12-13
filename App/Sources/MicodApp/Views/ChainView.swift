@@ -10,6 +10,7 @@ struct ChainView: View {
     private enum Presentation: String { case tree, timeline }
 
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var fullPresentation = Presentation.tree
     @AppStorage("floatingChart") private var floatingPresentation = Presentation.tree
     @AppStorage("floatingChartCollapsed") private var collapsed = false
@@ -24,37 +25,51 @@ struct ChainView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if !compact || !collapsed {
+            if !compact {
                 Divider()
-                switch presentation.wrappedValue {
-                case .tree:
-                    CallTree(model: model, chain: chain, compact: compact)
-                case .timeline:
-                    Swimlane(model: model, chain: chain, compact: compact)
+                chart
+            } else if !collapsed {
+                VStack(spacing: 4) {
+                    viewPicker.controlSize(.small)
+                    chart
                 }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 6)
+                .transition(.opacity.combined(with: .offset(y: -6)))
             }
         }
-        .frame(maxHeight: compact && !collapsed ? 390 : nil)
         .navigationTitle(compact ? "micod" : "链路")
+    }
+
+    @ViewBuilder
+    private var chart: some View {
+        switch presentation.wrappedValue {
+        case .tree:
+            CallTree(model: model, chain: chain, compact: compact)
+        case .timeline:
+            Swimlane(model: model, chain: chain, compact: compact)
+        }
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 9) {
             if compact {
-                HStack {
+                HStack(spacing: 8) {
                     title
-                    Spacer()
+                    Spacer(minLength: 0)
                     let status = StatusGlyph.Status.chain(chain.summary.status)
                     StatusGlyph(status: status)
-                    Text(status.appearance.name).font(.caption)
-                }
-                HStack {
-                    viewPicker
-                    Spacer()
-                    Button(collapsed ? "展开图表" : "折叠图表", systemImage: collapsed ? "chevron.down" : "chevron.up") {
-                        collapsed.toggle()
+                    Text(status.appearance.name).font(.caption).foregroundStyle(.secondary).fixedSize()
+                    Button {
+                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.26)) { collapsed.toggle() }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .rotationEffect(.degrees(collapsed ? 0 : 180))
+                            .frame(width: 24, height: 22)
+                            .contentShape(Rectangle())
                     }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(collapsed ? "展开图表" : "折叠图表")
                     .help(collapsed ? "展开图表" : "折叠图表")
                 }
             } else {
@@ -284,7 +299,8 @@ private struct CallTree: View {
             .padding(9)
             .frame(width: nodeWidth, height: nodeHeight, alignment: .topLeading)
             .contentShape(shape)
-            .background(Color(nsColor: .windowBackgroundColor), in: shape)
+            .background(Color(nsColor: .textBackgroundColor), in: shape)
+            .shadow(color: .black.opacity(0.06), radius: 3, y: 1)
             .overlay {
                 shape.strokeBorder(border, style: StrokeStyle(lineWidth: selected ? 2 : 1, dash: deviation == nil ? [] : [5, 3]))
             }
@@ -330,7 +346,8 @@ struct ChainCanvas<Content: View>: View {
             ScrollView([.horizontal, .vertical]) {
                 let fitted = fixedWidth == nil ? max(0.7, min(1, viewport.size.width / size.width)) : fit
                 content(compact ? fitted * zoom * magnification : max(minimum, min(maximum, zoom * magnification)))
-                    .frame(minWidth: viewport.size.width, minHeight: viewport.size.height, alignment: .topLeading)
+                    .frame(minWidth: viewport.size.width, minHeight: viewport.size.height,
+                           alignment: compact && fixedWidth == nil ? .top : .topLeading)
             }
             .simultaneousGesture(
                 MagnifyGesture()
@@ -356,6 +373,8 @@ struct ChainCanvas<Content: View>: View {
                 }
             }
         }
+        // 浮卡按内容定高，避免收起或内容较少时卡片被撑高。
+        .frame(height: compact ? min(240, size.height) : nil)
         .background(Color(nsColor: .controlBackgroundColor))
     }
 }

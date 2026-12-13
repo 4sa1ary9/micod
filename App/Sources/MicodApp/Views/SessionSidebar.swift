@@ -750,6 +750,7 @@ private struct SessionActions: View {
         Group {
             Button("在内置终端打开", systemImage: "terminal") { model.resume(session) }
             Button("在系统终端打开", systemImage: "macwindow") { model.resume(session, system: true) }
+                .disabled(model.terminals[session.id] != nil)
         }
         .disabled(model.resumeBlocked(session) != nil || model.agents[session.agent]?.terminalResume.isEmpty != false)
         Divider()

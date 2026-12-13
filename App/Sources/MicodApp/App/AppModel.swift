@@ -51,10 +51,22 @@ final class AppModel {
     var automaticNaming = UserDefaults.standard.object(forKey: "automaticNaming") as? Bool ?? true {
         didSet { UserDefaults.standard.set(automaticNaming, forKey: "automaticNaming") }
     }
-    var namingAgent = UserDefaults.standard.string(forKey: "namingAgent") ?? "opencode" {
+    // 旧版默认用 OpenCode，已有起名记录或模型时不能擅自换服务商。
+    var namingAgent: String = {
+        let defaults = UserDefaults.standard
+        if let saved = defaults.string(forKey: "namingAgent") { return saved }
+        let previouslyUsed = defaults.object(forKey: "namingResult") != nil || defaults.object(forKey: "namingModel") != nil
+        let agent = previouslyUsed ? "opencode" : "codex"
+        defaults.set(agent, forKey: "namingAgent")
+        return agent
+    }() {
         didSet {
             UserDefaults.standard.set(namingAgent, forKey: "namingAgent")
-            if oldValue != namingAgent { namingModel = "" }
+            if oldValue != namingAgent {
+                namingModel = ""
+                namingResult = nil
+                namingPaused = false
+            }
         }
     }
     var namingModel = UserDefaults.standard.string(forKey: "namingModel") ?? "" {
@@ -148,31 +160,30 @@ final class AppModel {
         return nil
     }
 
-    func resume(_ session: Session, system: Bool = false, restart: Bool = false) {
+    func resume(_ session: Session, system: Bool = false) {
         guard resumeBlocked(session) == nil, let agent = agents[session.agent] else { return }
         if system {
+            guard terminals[session.id] == nil else { return }
             Task {
                 do { try await TerminalLauncher.resume(session, using: agent) }
                 catch { report(error) }
             }
             return
         }
-        if sessionID != session.id { openSession(session.id) }
-        do { try openTerminal(for: session, using: agent, restart: restart) }
-        catch { report(error) }
-    }
-
-    private func openTerminal(for session: Session, using agent: AgentDefinition, restart: Bool = false) throws {
-        if let terminal = terminals[session.id], !restart || terminal.isRunning {
-            terminal.isShowing = true
+        if showingChain || sessionID != session.id { openSession(session.id) }
+        if let terminal = terminals[session.id] {
             terminal.focus()
             return
         }
-        terminals[session.id] = try SessionTerminal(session: session, agent: agent)
-    }
-
-    func closeTerminal(for sessionID: String) {
-        if terminals[sessionID]?.isRunning == false { terminals.removeValue(forKey: sessionID) }
+        do {
+            terminals[session.id] = try SessionTerminal(session: session, agent: agent) { [weak self] code in
+                self?.terminals[session.id] = nil
+                self?.requestSync()
+                if let code, code != 0 {
+                    self?.errorMessage = "\(agent.name) 内置终端已退出（退出码 \(code)）。"
+                }
+            }
+        } catch { report(error) }
     }
 
     func updateAvailability(id: String, enabled: Bool, reason: String?) async throws {
@@ -273,7 +284,6 @@ final class AppModel {
     }
 
     func openSession(_ id: String?, jump: Jump? = nil) {
-        if let id { terminals[id]?.isShowing = false }
         if showingChain {
             chainID = nil
             UserDefaults.standard.removeObject(forKey: "selectedChain")
@@ -361,7 +371,6 @@ final class AppModel {
             while let full = next {
                 do {
                     let summaries = try await Task.detached(priority: .utility) { try indexer.sync(full: full) }.value
-                    // 起名 Agent 自身也会触发文件监听，空同步不再启动下一批。
                     if automaticNaming, !namingPaused, watcher == nil || summaries.contains(where: { $0.updatedCount > 0 }) {
                         nameTitles(automatic: true)
                     }

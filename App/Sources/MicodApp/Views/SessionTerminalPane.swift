@@ -5,33 +5,21 @@ import SwiftUI
 struct SessionTerminalPane: View {
     let terminal: SessionTerminal
     let agentName: String
-    let canRestart: Bool
-    let onRestart: () -> Void
-    let onClose: () -> Void
     let onError: (Error) -> Void
     @State private var confirmsEnd = false
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Button("返回会话", systemImage: "chevron.left") { terminal.isShowing = false }
+                Button("返回对话", systemImage: "chevron.left") { confirmsEnd = true }
+                    .disabled(terminal.isEnding)
                 Text(agentName).fontWeight(.semibold)
                 Text(terminal.cwd)
                     .truncationMode(.middle)
                     .foregroundStyle(.secondary)
                     .help(terminal.cwd)
                 Spacer(minLength: 0)
-                switch terminal.status {
-                case .running, .ending:
-                    if case .ending = terminal.status {
-                        Text("正在结束…").foregroundStyle(.secondary)
-                    }
-                    Button("结束") { confirmsEnd = true }
-                case let .exited(code):
-                    Text(code.map { "已退出（退出码 \($0)）" } ?? "已退出").foregroundStyle(.secondary)
-                    Button("重新打开", action: onRestart).disabled(!canRestart)
-                    Button("关闭", action: onClose)
-                }
+                if terminal.isEnding { Text("正在结束…").foregroundStyle(.secondary) }
             }
             .font(.caption)
             .lineLimit(1)
@@ -45,14 +33,14 @@ struct SessionTerminalPane: View {
                 .padding(10)
                 .background(Color(nsColor: .textBackgroundColor))
         }
-        .alert("结束内置终端？", isPresented: $confirmsEnd) {
+        .alert("结束内置终端，回到对话区继续？", isPresented: $confirmsEnd) {
             Button("取消", role: .cancel) {}
-            Button("结束", role: .destructive) {
+            Button("结束并返回", role: .destructive) {
                 do { try terminal.terminate() }
                 catch { onError(error) }
             }
         } message: {
-            Text("将结束 \(agentName) 的此次终端进程。")
+            Text("这会中断 \(agentName) 在终端中正在执行的操作。退出后可在原会话继续发送消息。")
         }
     }
 }

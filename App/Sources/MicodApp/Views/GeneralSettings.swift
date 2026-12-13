@@ -41,7 +41,11 @@ struct GeneralSettings: View {
                 Toggle("自动起名", isOn: $model.automaticNaming)
                 Picker("起名 Agent", selection: $model.namingAgent) {
                     ForEach(model.registeredAgents, id: \.id) { agent in
-                        Text(agent.name).tag(agent.id).disabled(!agent.available)
+                        if let reason = agent.namingUnavailableReason {
+                            Text("\(agent.name) · \(reason)").tag(agent.id).disabled(true)
+                        } else {
+                            Text(agent.name).tag(agent.id)
+                        }
                     }
                 }
                 HStack {
@@ -55,11 +59,12 @@ struct GeneralSettings: View {
                         }.fixedSize()
                     }
                 }
-                Text("同步后将最近 30 天待起名的目录名、消息片段及编排信息交给所选 Agent，每次最多 20 项。")
+                Text("同步后将最近 30 天待起名的目录名、消息片段及编排信息交给所选 Agent，每次最多 20 项。起名时禁用钩子，不保存原生会话。")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Button("立即起名") { model.nameTitles() }
-                        .disabled(model.namingProcess != nil || model.isSyncing)
+                        .disabled(model.namingProcess != nil || model.isSyncing
+                                  || model.agents[model.namingAgent]?.namingUnavailableReason != nil)
                     if model.namingProcess != nil { ProgressView().controlSize(.small) }
                     if model.namingPaused { Text("自动起名已暂停").foregroundStyle(.orange) }
                 }

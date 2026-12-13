@@ -34,6 +34,31 @@ private struct NamingItem: Encodable {
     var nodes: [String]?
 }
 
+extension AgentDefinition {
+    public var namingUnavailableReason: String? {
+        guard available else { return unavailableReason ?? "未启用" }
+        switch id {
+        case "claude", "codex": return nil
+        case "opencode": return "会保存会话，可能触发插件"
+        default: return "暂不支持无痕起名"
+        }
+    }
+
+    func forNaming() throws -> Self {
+        if let reason = namingUnavailableReason {
+            throw MicodError("\(name) 无法用于起名（\(reason)），请在通用设置中选择其他 Agent。")
+        }
+        var copy = self
+        if id == "claude" {
+            copy.start += ["--no-session-persistence", "--settings", #"{"disableAllHooks":true}"#, "--strict-mcp-config"]
+        } else {
+            let index = start.last == "-" ? start.count - 1 : start.count
+            copy.start.insert(contentsOf: ["--ephemeral", "--disable", "hooks", "--disable", "plugins"], at: index)
+        }
+        return copy
+    }
+}
+
 extension SessionLibrary {
     public func rename(_ target: TitleTarget, title: String) throws {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -111,7 +136,7 @@ extension SessionLibrary {
             \(String(decoding: data, as: UTF8.self))
             """
         try FileManager.default.createDirectory(at: store.namingDirectory, withIntermediateDirectories: true)
-        let output = try process.run(agent: agent, cwd: store.namingDirectory.path, sessionID: nil, prompt: prompt,
+        let output = try process.run(agent: agent.forNaming(), cwd: store.namingDirectory.path, sessionID: nil, prompt: prompt,
                                      permission: .auto, model: model, attachMCP: false, environment: environment)
         guard let titles = try? JSONDecoder().decode([String: String].self, from: Data(output.utf8))
             .mapValues({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }),

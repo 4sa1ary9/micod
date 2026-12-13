@@ -127,23 +127,28 @@ struct SessionReader: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let terminal, terminal.isShowing {
-                SessionTerminalPane(terminal: terminal, agentName: model.agentName(session.agent),
-                                    canRestart: model.resumeBlocked(session) == nil,
-                                    onRestart: { model.resume(session, restart: true) },
-                                    onClose: { model.closeTerminal(for: session.id) }, onError: model.report)
+            if let terminal {
+                SessionTerminalPane(terminal: terminal, agentName: model.agentName(session.agent), onError: model.report)
             } else {
                 controls
-                transcript.overlay(alignment: .topTrailing) {
-                    if showPanel, !model.showingChain, let chain = reading.chain {
-                        ChainView(model: model, chain: chain, compact: true)
-                            .frame(maxWidth: 340)
-                            .background(.regularMaterial)
-                            .clipShape(.rect(cornerRadius: 16))
-                            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.quaternary).allowsHitTesting(false) }
-                            .shadow(color: .black.opacity(0.16), radius: 12, y: 5)
-                            .padding(.horizontal, 16).padding(.vertical, 8)
+                GeometryReader { viewport in
+                    let width = min(760, max(1, viewport.size.width - 40))
+                    VStack(spacing: 0) {
+                        if showPanel, !model.showingChain, let chain = reading.chain {
+                            ChainView(model: model, chain: chain, compact: true)
+                                .frame(width: width)
+                                .frame(maxHeight: viewport.size.height * 0.45)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .background(Color(nsColor: .controlBackgroundColor))
+                                .clipShape(.rect(cornerRadius: 16))
+                                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.primary.opacity(0.08)).allowsHitTesting(false) }
+                                .shadow(color: .black.opacity(0.07), radius: 8, y: 2)
+                                .padding(.vertical, 8)
+                                .transition(.opacity.combined(with: .offset(y: -8)))
+                        }
+                        transcript(width: width)
                     }
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: showPanel)
                 }
                 if let draft { SessionComposer(app: model, reading: reading, draft: draft) }
             }
@@ -153,9 +158,6 @@ struct SessionReader: View {
             do {
                 model.drafts[session.id] = try SessionDraft(agent: session.agent)
             } catch { model.report(error) }
-        }
-        .onChange(of: target?.jump, initial: true) { _, jump in
-            if jump != nil { terminal?.isShowing = false }
         }
     }
 
@@ -195,57 +197,54 @@ struct SessionReader: View {
         .padding(.horizontal, 16).padding(.top, 10)
     }
 
-    private var transcript: some View {
-        GeometryReader { viewport in
-            let width = min(760, max(1, viewport.size.width - 40))
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 25) {
-                        if showsHeader {
-                            VStack(alignment: .leading, spacing: 9) {
-                                header
-                                if !reading.children.isEmpty { children }
-                            }
+    private func transcript(width: CGFloat) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 25) {
+                    if showsHeader {
+                        VStack(alignment: .leading, spacing: 9) {
+                            header
+                            if !reading.children.isEmpty { children }
                         }
-                        if reading.session.agent == "agy", turns.isEmpty {
-                            Text("暂不支持读取 Antigravity 的会话正文")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        } else if turns.isEmpty {
-                            Text(session.nativeID.isEmpty ? "在下方选择主 Agent，发送第一条消息。" : "没有可显示的消息")
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(turns) { turn in
-                                turnView(turn, width: width, proxy: proxy)
-                                    .id(Anchor.turn(turn.id))
-                            }
-                        }
-                        if let status = draft?.status {
-                            HStack(spacing: 8) {
-                                ProgressView().controlSize(.small)
-                                Text("\(model.agentName(session.agent)) · \(status)")
-                                Button("停止") { draft?.stop() }.buttonStyle(.link)
-                            }.font(.callout).foregroundStyle(.secondary)
-                        }
-                        if let error = draft?.error {
-                            Label(error, systemImage: "exclamationmark.circle")
-                                .foregroundStyle(.red).textSelection(.enabled)
-                        }
-                        Color.clear.frame(height: 1).id("bottom")
                     }
-                    .frame(width: width, alignment: .leading)
-                    .padding(.vertical, 20)
-                    .frame(maxWidth: .infinity)
+                    if reading.session.agent == "agy", turns.isEmpty {
+                        Text("暂不支持读取 Antigravity 的会话正文")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    } else if turns.isEmpty {
+                        Text(session.nativeID.isEmpty ? "在下方选择主 Agent，发送第一条消息。" : "没有可显示的消息")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(turns) { turn in
+                            turnView(turn, width: width, proxy: proxy)
+                                .id(Anchor.turn(turn.id))
+                        }
+                    }
+                    if let status = draft?.status {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("\(model.agentName(session.agent)) · \(status)")
+                            Button("停止") { draft?.stop() }.buttonStyle(.link)
+                        }.font(.callout).foregroundStyle(.secondary)
+                    }
+                    if let error = draft?.error {
+                        Label(error, systemImage: "exclamationmark.circle")
+                            .foregroundStyle(.red).textSelection(.enabled)
+                    }
+                    Color.clear.frame(height: 1).id("bottom")
                 }
-                .task(id: draft?.turn?.user?.ts) {
-                    guard draft?.turn != nil, target == nil || draft?.running != nil else { return }
-                    await Task.yield()
-                    proxy.scrollTo("bottom", anchor: .bottom)
-                }
-                .onChange(of: draft?.turn?.replies.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
-                .onChange(of: draft?.error) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
-                .task(id: target?.jump) { await revealTarget(using: proxy) }
+                .frame(width: width, alignment: .leading)
+                .padding(.vertical, 20)
+                .frame(maxWidth: .infinity)
             }
+            .task(id: draft?.turn?.user?.ts) {
+                guard draft?.turn != nil, target == nil || draft?.running != nil else { return }
+                await Task.yield()
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
+            .onChange(of: draft?.turn?.replies.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+            .onChange(of: draft?.error) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+            .task(id: target?.jump) { await revealTarget(using: proxy) }
         }
     }
 

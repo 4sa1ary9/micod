@@ -7,7 +7,7 @@ public struct AgentDefinition: Decodable, Sendable {
     public let enabled: Bool
     public let unavailableReason: String?
     public let output: String
-    public let start: [String]
+    public internal(set) var start: [String]
     public internal(set) var resume: [String]
     public let permission: [String: [String]]
     public let terminalResume: [String]
