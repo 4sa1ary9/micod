@@ -141,7 +141,9 @@ micod 启动的 Agent 进程默认临时挂上 `micod mcp`，不写各 Agent 的
 ### 标题来源与自动起名
 
 - Claude 的自定义标题、摘要和子代理描述，Codex 的 `name`，OpenCode、Antigravity 的 `title` 记为原生标题。其他回退标题和未命名的编排可自动起名，micod 委派会话沿用节点标题。
-- 索引同步后选择最近 30 天内活动的待命名项，每批最多 20 项。用所选 Agent 的 `start` 模板、Auto 权限，在 micod 数据目录的 `naming/` 下执行。此目录和子目录下的会话均不入索引。
+- 索引同步后选择最近 30 天内活动的待命名项，每次最多 20 项。会话首选自己的 Agent，编排首选根会话的 Agent。首选不支持无痕起名或不可用时，取顺位中首个可用者。首选相同的项目合为一批。
+- 自动起名、立即起名和重新起名共用顺位。执行失败或结果校验失败时，原批次按顺位从上到下交给其他可用 Agent，每批每家最多一次。已成功的批次保留。某批全部失败时汇总各家错误并暂停自动起名。
+- 用实际执行者的 `start` 模板、Auto 权限和起名专用设置，在 micod 数据目录的 `naming/` 下执行。Claude Code 默认模型 `haiku`，Codex 默认推理强度 `low`。此目录和子目录下的会话均不入索引。
 - 起名不挂载 micod MCP。Claude Code 追加 `--no-session-persistence --settings '{"disableAllHooks":true}' --strict-mcp-config`，Codex 在 stdin 占位符前追加 `--ephemeral --disable hooks --disable plugins`。OpenCode 的 `--archived` 仍保存会话，暂不用于起名。Antigravity 暂不可用。
 - 输入 ID、Agent、工作目录名、首条用户消息前 500 字和末条回复前 300 字，编排另附方案标题、节点 Agent 和标题。输出为 ID 到中文标题的 JSON 对象，全部匹配才写入。生成标题不得覆盖手动标题。
 

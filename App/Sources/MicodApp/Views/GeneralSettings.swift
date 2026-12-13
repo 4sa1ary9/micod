@@ -1,4 +1,5 @@
 import AppKit
+import MicodCore
 import ServiceManagement
 import SwiftUI
 
@@ -39,32 +40,20 @@ struct GeneralSettings: View {
             }
             Section("会话与编排标题") {
                 Toggle("自动起名", isOn: $model.automaticNaming)
-                Picker("起名 Agent", selection: $model.namingAgent) {
-                    ForEach(model.registeredAgents, id: \.id) { agent in
-                        if let reason = agent.namingUnavailableReason {
-                            Text("\(agent.name) · \(reason)").tag(agent.id).disabled(true)
-                        } else {
-                            Text(agent.name).tag(agent.id)
+                Text("会话优先由自己的 Agent 起名，编排用根会话的 Agent。不可用或失败时，按以下顺位尝试其他 Agent。")
+                    .font(.caption).foregroundStyle(.secondary)
+                VStack(spacing: 8) {
+                    ForEach(Array(model.namingOrder.enumerated()), id: \.element) { index, id in
+                        if let agent = model.agents[id] {
+                            namingRow(agent, at: index)
                         }
                     }
                 }
-                HStack {
-                    TextField("模型", text: $model.namingModel, prompt: Text("默认"))
-                    if let models = model.agents[model.namingAgent]?.models, !models.isEmpty {
-                        Menu("选择模型") {
-                            Button("默认") { model.namingModel = "" }
-                            ForEach(models, id: \.self) { name in
-                                Button(name) { model.namingModel = name }
-                            }
-                        }.fixedSize()
-                    }
-                }
-                Text("同步后将最近 30 天待起名的目录名、消息片段及编排信息交给所选 Agent，每次最多 20 项。起名时禁用钩子，不保存原生会话。")
+                Text("每次最多处理近 30 天的 20 项。接手的 Agent 会收到目录名、消息片段和编排信息。起名时禁用钩子，不保存原生会话。")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Button("立即起名") { model.nameTitles() }
-                        .disabled(model.namingProcess != nil || model.isSyncing
-                                  || model.agents[model.namingAgent]?.namingUnavailableReason != nil)
+                        .disabled(model.namingProcess != nil || model.isSyncing)
                     if model.namingProcess != nil { ProgressView().controlSize(.small) }
                     if model.namingPaused { Text("自动起名已暂停").foregroundStyle(.orange) }
                 }
@@ -81,6 +70,43 @@ struct GeneralSettings: View {
             status = SMAppService.mainApp.status
             Task { await notifications.refreshAuthorization() }
         }
+    }
+
+    private func namingRow(_ agent: AgentDefinition, at index: Int) -> some View {
+        HStack(spacing: 8) {
+            Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
+            AgentLabel(agent: agent.id, model: model, size: 16)
+            Spacer()
+            if let reason = agent.namingUnavailableReason {
+                Text(reason).font(.caption).foregroundStyle(.secondary)
+            } else {
+                TextField("起名模型", text: Binding(
+                    get: { model.titleModels[agent.id] ?? "" },
+                    set: { model.titleModels[agent.id] = $0 }
+                ), prompt: Text("默认模型"))
+                .textFieldStyle(.roundedBorder).labelsHidden().frame(width: 110)
+                if agent.id == "codex" {
+                    Picker("推理强度", selection: $model.codexNamingEffort) {
+                        Text("默认").tag("")
+                        ForEach(["low", "medium", "high", "xhigh"], id: \.self) { Text($0).tag($0) }
+                    }.labelsHidden().fixedSize().help("推理强度")
+                } else if !agent.models.isEmpty {
+                    Menu("选择模型") {
+                        Button("默认") { model.titleModels[agent.id] = "" }
+                        ForEach(agent.models, id: \.self) { name in
+                            Button(name) { model.titleModels[agent.id] = name }
+                        }
+                    }.fixedSize()
+                }
+            }
+            Button("上移 \(agent.name)", systemImage: "chevron.up") {
+                model.namingOrder.swapAt(index, index - 1)
+            }.labelStyle(.iconOnly).disabled(index == 0)
+            Button("下移 \(agent.name)", systemImage: "chevron.down") {
+                model.namingOrder.swapAt(index, index + 1)
+            }.labelStyle(.iconOnly).disabled(index + 1 == model.namingOrder.count)
+        }
+        .controlSize(.small)
     }
 
     private func changeLoginRegistration(_ enabled: Bool) {

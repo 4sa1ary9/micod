@@ -51,26 +51,16 @@ final class AppModel {
     var automaticNaming = UserDefaults.standard.object(forKey: "automaticNaming") as? Bool ?? true {
         didSet { UserDefaults.standard.set(automaticNaming, forKey: "automaticNaming") }
     }
-    // 旧版默认用 OpenCode，已有起名记录或模型时不能擅自换服务商。
-    var namingAgent: String = {
-        let defaults = UserDefaults.standard
-        if let saved = defaults.string(forKey: "namingAgent") { return saved }
-        let previouslyUsed = defaults.object(forKey: "namingResult") != nil || defaults.object(forKey: "namingModel") != nil
-        let agent = previouslyUsed ? "opencode" : "codex"
-        defaults.set(agent, forKey: "namingAgent")
-        return agent
-    }() {
-        didSet {
-            UserDefaults.standard.set(namingAgent, forKey: "namingAgent")
-            if oldValue != namingAgent {
-                namingModel = ""
-                namingResult = nil
-                namingPaused = false
-            }
-        }
+    var namingOrder: [String] = [] {
+        didSet { UserDefaults.standard.set(namingOrder, forKey: "namingOrder") }
     }
-    var namingModel = UserDefaults.standard.string(forKey: "namingModel") ?? "" {
-        didSet { UserDefaults.standard.set(namingModel, forKey: "namingModel") }
+    var titleModels = UserDefaults.standard.dictionary(forKey: "titleModels") as? [String: String]
+        ?? SessionLibrary.defaultNamingModels {
+        didSet { UserDefaults.standard.set(titleModels, forKey: "titleModels") }
+    }
+    var codexNamingEffort = UserDefaults.standard.string(forKey: "codexNamingEffort")
+        ?? SessionLibrary.defaultCodexNamingEffort {
+        didSet { UserDefaults.standard.set(codexNamingEffort, forKey: "codexNamingEffort") }
     }
     private(set) var namingResult = UserDefaults.standard.string(forKey: "namingResult") {
         didSet { UserDefaults.standard.set(namingResult, forKey: "namingResult") }
@@ -210,6 +200,8 @@ final class AppModel {
     private func applyRegistry(_ registry: AgentRegistry) {
         agents = Dictionary(registry.agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         registeredAgents = registry.agents
+        let saved = UserDefaults.standard.stringArray(forKey: "namingOrder") ?? []
+        namingOrder = saved.filter { agents[$0] != nil } + registeredAgents.map(\.id).filter { !saved.contains($0) }
     }
 
     private func reviewDelegation() async throws -> Delegation {
@@ -409,27 +401,23 @@ final class AppModel {
     func nameTitles(_ target: TitleTarget? = nil, automatic: Bool = false) {
         guard let library, namingProcess == nil else { return }
         if !automatic, target == nil { namingPaused = false }
-        guard let agent = agents[namingAgent] else {
-            namingResult = "找不到起名 Agent，请在通用设置中重新选择。"
-            namingPaused = true
-            if !automatic { errorMessage = namingResult }
-            return
-        }
+        let ordered = namingOrder.compactMap { agents[$0] }
         let process = Runner.Turn()
         namingProcess = process
-        let model = namingModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let models = titleModels
+        let effort = codexNamingEffort
         Task {
             defer { namingProcess = nil }
             do {
                 let result = try await Task.detached(priority: .utility) {
-                    try library.generateTitles(using: agent, model: model.isEmpty ? nil : model, target: target,
-                                               process: process)
+                    try library.generateTitles(using: ordered, models: models, codexEffort: effort,
+                                               target: target, process: process)
                 }.value
                 if let target, let suggestion = result.suggestion {
                     beginRename(target, title: suggestion)
                     namingResult = "已提供建议，保留手动标题。"
                 } else if result.count > 0 {
-                    namingResult = "\(agent.name) 已为 \(result.count) 项起名。"
+                    namingResult = "\(result.providers.joined(separator: "、")) 已为 \(result.count) 项起名。"
                     refresh()
                 } else if !automatic {
                     namingResult = "没有待起名的会话或编排。"
