@@ -152,6 +152,16 @@ final class AppModel {
     }
 
     func resume(_ session: Session, system: Bool = false) {
+        Task {
+            if terminals[session.id] == nil, let owner = await session.externalWriter() {
+                errorMessage = owner
+                return
+            }
+            openTerminal(session, system: system)
+        }
+    }
+
+    private func openTerminal(_ session: Session, system: Bool) {
         guard resumeBlocked(session) == nil, let agent = agents[session.agent] else { return }
         if system {
             guard terminals[session.id] == nil else { return }

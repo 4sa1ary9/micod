@@ -75,6 +75,20 @@
 - 不设置 `--model` 时使用各 Agent 自己的默认模型。
 - 退出码非 0 且没有 `final`：状态记为 `failed`，`error` 取原始日志最后 2000 个字符。
 
+### 跨应用续接
+
+- Claude Code 实测，交互 CLI 开着时 `-p --resume` 可以成功写入，但原进程下一轮仍从旧父节点写起，JSONL 出现两个相同 `parentUuid` 的分支。退出 CLI、从 micod 追加再重开 CLI，能读到新消息。桌面端的会话列表与 CLI 不完全相同，不能假定它能搜到 CLI 会话或自动刷新。检查 `~/.claude/sessions/*.json` 中的 `sessionId` 和存活的 PID，按 `entrypoint` 区分桌面端和 CLI。
+- Codex 实测，CLI 占用时 `exec resume` 报 `already has an active writer` 并退出。CLI 重开可读到 micod 创建的对话。app-server 可能在 CLI 退出后继续持有写锁。用 `lsof` 查 Codex 是否打开 `~/.codex/thread-writer-locks/<id>.lock`，仅有文件不代表占用。
+- 打开会话、原地追加前和启动终端前检查，Claude 恢复文件前也检查。检测到占用时阻止写入，不终止外部进程。检测是当前时点的快照，不保证跨进程互斥。OpenCode 和 Antigravity 暂无外部占用检测。
+
+### 输入补全与本地能力
+
+- 文件来自会话工作目录。Git 工作树用 `git ls-files --cached --others --exclude-standard -z`，最多读取 1 MiB、列出 1 万项。其他目录最多遍历 1 万项。插入相对路径 `@path`，含空格时加引号。micod 不展开文件内容，读取由 Agent 决定。
+- Claude 读取用户和项目 `.claude/{commands,skills}`、已启用的本地插件。实测 `-p` 展开 `/stop-slop` 并识别 `@AGENTS.md`。索引把 Skill 的命令名与参数还原为用户消息，跳过注入的 Skill 正文。MCP 来自 `~/.claude.json` 和 `.mcp.json`。
+- Codex 读取用户 `.codex/skills`、用户和项目 `.agents/skills`、`~/.codex/config.toml` 声明的 MCP 与已启用插件缓存。实测 `exec` 收到 `$stop-slop` 后读取对应 SKILL.md 和引用文件。
+- OpenCode 读取用户 `.config/opencode/skills`、项目 `.opencode/skills` 和两级 `.agents/skills`、`.claude/skills`，从 `opencode.json(c)` 提取 MCP。实测 `run --standalone` 收到 `/stop-slop` 后由模型调用 skill 工具。Codex 和 OpenCode 的提示由模型识别，不保证强制执行，不列交互式专用命令。
+- Antigravity 读取 `~/.gemini/config/{skills,mcp_config.json}`、两级 `.agents/skills` 和项目 `.agent/skills`。无头执行待实测。能力列表只反映本机静态配置，不代表 MCP 已连接。
+
 ## 3. MCP 挂载与注册
 
 micod 启动的 Agent 进程默认临时挂上 `micod mcp`，不写各 Agent 的全局配置：会话页发消息、新建会话，以及还能继续委派的子任务（深度小于嵌套上限）。命名会话不挂。挂载方式写在登记表的 `mcp`（追加的参数，Codex 放在末尾的 `-` 之前）和 `mcp_env`（追加的环境变量）中，占位符 `{micod}` 为 micod 可执行文件（App 内是 `Contents/Helpers/micod`，命令行进程是自身），`{instructions}` 为一段固定说明，`{instructions_file}` 为写有该说明的 `session-instructions.md`。替换时转义反斜杠、引号和换行，以便放进 JSON 或 TOML 字符串。

@@ -138,6 +138,7 @@ struct SessionReader: View {
                     let width = viewport.size.width
                     let cardWidth = min(324, (width - 760) / 2 - 40)
                     let narrow = cardWidth < 236
+                    let chartHeight = min(520, viewport.size.height * 0.58)
                     VStack(spacing: 0) {
                         transcript(width: min(760, width - 40))
                         if let draft { SessionComposer(app: model, reading: reading, draft: draft) }
@@ -148,13 +149,13 @@ struct SessionReader: View {
                                 // 弹窗锚在阅读区边缘，给正文留出完整的阅读宽度。
                                 Color.clear.frame(width: 1, height: 1)
                                     .popover(isPresented: chartPresented, arrowEdge: chartOnRight ? .trailing : .leading) {
-                                        ChainView(model: model, chain: chain, compact: true, chartOnly: true)
+                                        ChainView(model: model, chain: chain, compactHeight: chartHeight, chartOnly: true)
                                             .frame(width: chartOnRight ? 300 : 240)
                                     }
                                     .padding(.top, 124)
                                     .frame(maxWidth: .infinity, alignment: chartOnRight ? .trailing : .leading)
                             } else {
-                                panel(chain, width: cardWidth)
+                                panel(chain, width: cardWidth, chartHeight: chartHeight)
                             }
                         }
                     }
@@ -190,9 +191,9 @@ struct SessionReader: View {
         reduceMotion ? nil : .smooth(duration: 0.22)
     }
 
-    private func panel(_ chain: ChainDetail, width: CGFloat) -> some View {
+    private func panel(_ chain: ChainDetail, width: CGFloat, chartHeight: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        return ChainView(model: model, chain: chain, compact: true)
+        return ChainView(model: model, chain: chain, compactHeight: chartHeight)
             .frame(width: width)
             .fixedSize(horizontal: false, vertical: true)
             .background(.regularMaterial, in: shape)

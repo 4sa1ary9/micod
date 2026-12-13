@@ -87,6 +87,12 @@ extension SessionSources {
                         let prefixes = ["<command-name>", "<command-message>", "<local-command-"]
                         if injected.contains(where: text.hasPrefix) {
                             transcript.append(.tool, .toolResult, text, at: messageTime)
+                        } else if text.hasPrefix("<command-message>"),
+                                  let command = text.firstMatch(of: /<command-name>(.+?)<\/command-name>/),
+                                  let arguments = text.firstMatch(of: /<command-args>([\s\S]*)<\/command-args>/) {
+                            let prompt = [command.1, arguments.1].filter { !$0.isEmpty }.joined(separator: " ")
+                            transcript.append(.user, .text, prompt, at: messageTime,
+                                              forkAfterID: previousAssistant, checkpointID: uuid)
                         } else if !prefixes.contains(where: text.hasPrefix) {
                             transcript.append(.user, .text, text, at: messageTime,
                                               forkAfterID: previousAssistant, checkpointID: uuid)

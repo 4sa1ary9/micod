@@ -66,6 +66,10 @@ final class SessionDraft {
         Task {
             defer { restoring = false }
             do {
+                if let owner = await session.externalWriter() {
+                    fileResult = owner
+                    return
+                }
                 fileResult = try await Task.detached {
                     try agent.rewindFiles(in: session, before: message)
                 }.value
@@ -194,8 +198,25 @@ struct SessionComposer: View {
     let reading: ReadingSession
     @Bindable var draft: SessionDraft
     @Environment(\.colorScheme) private var colorScheme
-    @State private var lookupError: String?
     @Environment(\.openSettings) private var openSettings
+    @State private var lookupError: String?
+    @State private var occupied: String?
+    @State private var checking = false
+    @State private var completion = PromptCompletion()
+    @State private var showingCapabilities = false
+
+    private var appends: Bool { draft.destination == nil || draft.destination == .append }
+
+    private func checkWriter(send: Bool = false) async {
+        guard !checking else { return }
+        checking = true
+        defer { checking = false }
+        let writer = appends ? await session.externalWriter() : nil
+        guard !Task.isCancelled, app.sessionID == session.id || session.nativeID.isEmpty else { return }
+        occupied = writer
+        if send, writer == nil, reason == nil { draft.send(reading, app: app) }
+    }
+
     private var session: Session { reading.session }
     private var agent: AgentDefinition? { app.agents[session.agent] }
     private var reason: String? {
@@ -209,8 +230,9 @@ struct SessionComposer: View {
     }
 
     private func submit() {
-        guard reason == nil else { return }
-        draft.send(reading, app: app)
+        guard reason == nil, !checking, !appends || occupied == nil else { return }
+        completion.close()
+        Task { await checkWriter(send: true) }
     }
 
     var body: some View {
@@ -237,7 +259,17 @@ struct SessionComposer: View {
                     Text(verbatim: draft.text).lineLimit(3).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             } else {
-                MessageInput(text: $draft.text, focusOnAppear: draft.destination != nil, submit: submit)
+                if let occupied, appends {
+                    HStack {
+                        Label(occupied, systemImage: "lock").fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button("重新检查") { Task { await checkWriter() } }
+                            .buttonStyle(.link).disabled(checking)
+                    }
+                    .font(.callout).foregroundStyle(.secondary)
+                }
+                MessageInput(text: $draft.text, focusOnAppear: draft.destination != nil,
+                             session: session, completion: completion, submit: submit)
                     .id(ObjectIdentifier(draft))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity)
@@ -282,8 +314,20 @@ struct SessionComposer: View {
                     .labelsHidden().controlSize(.small).foregroundStyle(.secondary).disabled(reason != nil)
                 }
                 .scrollIndicators(.hidden)
+                if let agent, let catalog = completion.catalog {
+                    Button("MCP 与 Skill", systemImage: "puzzlepiece.extension") {
+                        completion.close()
+                        showingCapabilities.toggle()
+                    }
+                    .buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28).help("MCP 与 Skill")
+                    .popover(isPresented: $showingCapabilities, arrowEdge: .top) {
+                        AgentCapabilities(catalog: catalog, agent: agent)
+                    }
+                }
                 let running = draft.running != nil
-                let disabled = !running && (reason != nil || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                let disabled = !running && (checking || (occupied != nil && appends) || reason != nil
+                    || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button {
                     if running { draft.stop() } else { submit() }
                 } label: {
@@ -304,8 +348,23 @@ struct SessionComposer: View {
                     in: .rect(cornerRadius: 21))
         .overlay { RoundedRectangle(cornerRadius: 21).strokeBorder(.primary.opacity(0.1)).allowsHitTesting(false) }
         .shadow(color: .black.opacity(0.09), radius: 12, y: 3)
+        .overlay(alignment: .topLeading) {
+            if completion.visible, reason == nil {
+                PromptChoices(completion: completion)
+            }
+        }
         .frame(maxWidth: 760)
         .padding(.horizontal, 20).padding(.bottom, 18)
+        .task(id: session.cwd) {
+            let session = session
+            let catalog = await Task.detached {
+                PromptCatalog(agent: session.agent, cwd: session.cwd)
+            }.value
+            if !Task.isCancelled { completion.loaded(catalog, session: session) }
+        }
+        .task(id: draft.destination) {
+            if reason == nil { await checkWriter() }
+        }
         .task(id: agent?.executable) {
             guard let agent, agent.available else { return }
             do {
@@ -330,6 +389,8 @@ struct SessionComposer: View {
 private struct MessageInput: NSViewRepresentable {
     @Binding var text: String
     let focusOnAppear: Bool
+    let session: Session
+    let completion: PromptCompletion
     let submit: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -423,12 +484,23 @@ private struct MessageInput: NSViewRepresentable {
             guard let editor = notification.object as? NSTextView else { return }
             editor.needsDisplay = true
             if !editor.hasMarkedText() { input.text = editor.string }
+            input.completion.update(editor, session: input.session)
             editor.enclosingScrollView?.needsLayout = true
         }
 
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard input.completion.visible, let editor = notification.object as? NSTextView else { return }
+            input.completion.update(editor, session: input.session)
+        }
+
+        func textDidEndEditing(_ notification: Notification) {
+            input.completion.close()
+        }
+
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-            guard selector == #selector(NSResponder.insertNewline(_:)), !textView.hasMarkedText(),
-                  NSApp.currentEvent?.modifierFlags.contains(.shift) != true else { return false }
+            guard !textView.hasMarkedText(), NSApp.currentEvent?.modifierFlags.contains(.shift) != true else { return false }
+            if input.completion.handle(selector) { return true }
+            guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
             input.submit()
             return true
         }

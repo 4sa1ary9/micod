@@ -61,6 +61,8 @@ private struct FixtureIndex {
     try file.seekToEnd()
     let rows = #"""
 
+    {"type":"user","message":{"content":"<command-message>check</command-message>\n<command-name>/check</command-name>\n<command-args>检查 @a.swift</command-args>"}}
+    {"type":"user","isMeta":true,"message":{"content":"Base directory for this skill: /fixture"}}
     {"type":"user","isCompactSummary":true,"message":{"content":"This session is being continued from a previous conversation..."}}
     {"type":"user","message":{"content":"检查\n\n<pasted_content id=\"bde6\">\n第一行\n第二行\n</pasted_content id=\"bde6\">\n\n保留文中的 </pasted_content id=\"bde6\">"}}
     """#
@@ -68,7 +70,8 @@ private struct FixtureIndex {
     try file.close()
     _ = try fixture.sync()
     let messages = try fixture.library.messages(sessionID: session.id)
-    #expect(messages.count == session.messageCount + 1)
+    #expect(messages.count == session.messageCount + 2)
+    #expect(messages.dropLast().last?.text == "/check 检查 @a.swift")
     #expect(messages.last?.text == "检查\n\n第一行\n第二行\n\n保留文中的 </pasted_content id=\"bde6\">")
 }
 

@@ -5,7 +5,8 @@ import SwiftUI
 struct Swimlane: View {
     let model: AppModel
     let chain: ChainDetail
-    var compact = false
+    var compactHeight: CGFloat?
+    private var compact: Bool { compactHeight != nil }
     @State private var zoom: CGFloat = 1
 
     private var labelWidth: CGFloat { compact ? 102 : 116 }
@@ -65,7 +66,7 @@ struct Swimlane: View {
         let nativeWidth = labelWidth + layout.duration * unit + rightPadding
         return ChainCanvas(size: CGSize(width: nativeWidth, height: layout.height),
                            zoom: $zoom, fixedWidth: labelWidth + rightPadding,
-                           chainNeedsFit: chain.nodes.contains { $0.linkedSession != nil }, compact: compact) { scale in
+                           chainNeedsFit: chain.nodes.contains { $0.linkedSession != nil }, compactHeight: compactHeight) { scale in
             plot(layout, pointsPerSecond: unit * scale)
         }
     }

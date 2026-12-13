@@ -5,7 +5,8 @@ import SwiftUI
 struct ChainView: View {
     let model: AppModel
     let chain: ChainDetail
-    var compact = false
+    var compactHeight: CGFloat?
+    private var compact: Bool { compactHeight != nil }
     var chartOnly = false
 
     private enum Presentation: String { case tree, timeline }
@@ -56,9 +57,9 @@ struct ChainView: View {
     private var chart: some View {
         switch presentation.wrappedValue {
         case .tree:
-            CallTree(model: model, chain: chain, compact: compact)
+            CallTree(model: model, chain: chain, compactHeight: compactHeight)
         case .timeline:
-            Swimlane(model: model, chain: chain, compact: compact)
+            Swimlane(model: model, chain: chain, compactHeight: compactHeight)
         }
     }
 
@@ -190,7 +191,8 @@ extension Path {
 private struct CallTree: View {
     let model: AppModel
     let chain: ChainDetail
-    var compact = false
+    var compactHeight: CGFloat?
+    private var compact: Bool { compactHeight != nil }
     @State private var zoom: CGFloat = 1
 
     private var nodeWidth: CGFloat { compact ? 126 : 200 }
@@ -201,7 +203,7 @@ private struct CallTree: View {
 
     var body: some View {
         let layout = layout
-        ChainCanvas(size: layout.size, zoom: $zoom, compact: compact) { scale in
+        ChainCanvas(size: layout.size, zoom: $zoom, compactHeight: compactHeight) { scale in
             canvas(layout)
                 .frame(width: layout.size.width, height: layout.size.height)
                 .scaleEffect(scale, anchor: .topLeading)
@@ -356,24 +358,28 @@ struct ChainCanvas<Content: View>: View {
     @Binding var zoom: CGFloat
     var fixedWidth: CGFloat? = nil
     var chainNeedsFit = false
-    var compact = false
+    var compactHeight: CGFloat?
+    private var compact: Bool { compactHeight != nil }
     @ViewBuilder let content: (CGFloat) -> Content
     @GestureState private var magnification: CGFloat = 1
 
     var body: some View {
         GeometryReader { viewport in
+            let scrolling = compact && size.height > viewport.size.height
+            let width = viewport.size.width - (scrolling && NSScroller.preferredScrollerStyle == .legacy
+                ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0)
             let fit = if let fixedWidth {
-                max(1, viewport.size.width - fixedWidth) / max(1, size.width - fixedWidth)
+                max(1, width - fixedWidth) / max(1, size.width - fixedWidth)
             } else {
                 min(viewport.size.width / size.width, viewport.size.height / size.height)
             }
             let minimum = fixedWidth == nil || chainNeedsFit ? 0.5 : min(0.5, fit)
             let maximum: CGFloat = fixedWidth == nil ? 2 : (chainNeedsFit ? max(8, 1 / fit) : 8)
             ScrollView([.horizontal, .vertical]) {
-                let fitted = fixedWidth == nil ? max(0.7, min(1, viewport.size.width / size.width)) : fit
+                let fitted = fixedWidth == nil ? max(0.7, min(1, width / size.width)) : fit
                 let fitTimeline = fixedWidth != nil && chainNeedsFit
                 content(compact || fitTimeline ? fitted * zoom * magnification : max(minimum, min(maximum, zoom * magnification)))
-                    .frame(minWidth: viewport.size.width, minHeight: viewport.size.height,
+                    .frame(minWidth: width, minHeight: viewport.size.height,
                            alignment: compact && fixedWidth == nil ? .top : .topLeading)
             }
             .simultaneousGesture(
@@ -401,7 +407,7 @@ struct ChainCanvas<Content: View>: View {
             }
         }
         // 浮卡按内容定高，避免收起或内容较少时卡片被撑高。
-        .frame(height: compact ? min(240, size.height) : nil)
+        .frame(height: compactHeight.map { min($0, max(160, size.height)) })
         .background(compact ? Color.clear : Color(nsColor: .controlBackgroundColor))
     }
 }
