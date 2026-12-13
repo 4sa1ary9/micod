@@ -29,7 +29,7 @@ struct ChainView: View {
                 Divider()
                 chart
             } else if !collapsed {
-                VStack(spacing: 4) {
+                VStack(spacing: 7) {
                     viewPicker.controlSize(.small)
                     chart
                 }
@@ -58,8 +58,12 @@ struct ChainView: View {
                     title
                     Spacer(minLength: 0)
                     let status = StatusGlyph.Status.chain(chain.summary.status)
-                    StatusGlyph(status: status)
-                    Text(status.appearance.name).font(.caption).foregroundStyle(.secondary).fixedSize()
+                    HStack(spacing: 2) {
+                        StatusGlyph(status: status)
+                        Text(status.appearance.name).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .fixedSize().padding(.horizontal, 7).padding(.vertical, 4)
+                    .background(.primary.opacity(0.045), in: Capsule())
                     Button {
                         withAnimation(reduceMotion ? nil : .smooth(duration: 0.26)) { collapsed.toggle() }
                     } label: {
@@ -115,7 +119,7 @@ struct ChainView: View {
     private var title: some View {
         Text(chain.summary.title)
             .font(.headline)
-            .lineLimit(1)
+            .lineLimit(compact ? 2 : 1)
             .help(chain.summary.title)
             .accessibilityAddTraits(.isHeader)
     }
@@ -172,11 +176,11 @@ private struct CallTree: View {
     var compact = false
     @State private var zoom: CGFloat = 1
 
-    private var nodeWidth: CGFloat { compact ? 132 : 200 }
+    private var nodeWidth: CGFloat { compact ? 126 : 200 }
     private var nodeHeight: CGFloat { compact ? 66 : 78 }
-    private var columnWidth: CGFloat { compact ? 154 : 255 }
+    private var columnWidth: CGFloat { compact ? 146 : 255 }
     private var rowHeight: CGFloat { compact ? 76 : 94 }
-    private var margin: CGFloat { compact ? 10 : 16 }
+    private var margin: CGFloat { compact ? 8 : 16 }
 
     var body: some View {
         let layout = layout
@@ -259,8 +263,8 @@ private struct CallTree: View {
     ) -> some View {
         let session = chain.sessionID(for: id)
         let selected = compact ? model.sessionID == session : model.selectedNodeID == id
-        let shape = RoundedRectangle(cornerRadius: 8)
-        let border = selected ? Color.accentColor : Color(nsColor: .separatorColor)
+        let shape = RoundedRectangle(cornerRadius: 12)
+        let border = selected ? Color.accentColor.opacity(0.65) : Color.primary.opacity(0.09)
         let prompt = chain.nodes.first { $0.id == id }?.rounds.last?.prompt
         let hints = ([prompt ?? title] + [deviation].compactMap { $0 } + peers).joined(separator: "\n")
         return Button {
@@ -269,9 +273,9 @@ private struct CallTree: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 5) {
                     if let agent {
-                        AgentLabel(agent: agent, model: model, size: 18)
+                        AgentLabel(agent: agent, model: model, size: compact ? 14 : 18)
                             .font(.caption)
-                            .lineLimit(1)
+                            .lineLimit(1).minimumScaleFactor(0.82)
                     } else {
                         Label("未知 Agent", systemImage: "circle")
                             .font(.caption)
@@ -287,7 +291,9 @@ private struct CallTree: View {
                     }
                 }
                 HStack(alignment: .bottom, spacing: 4) {
-                    Text(title).font(.callout.weight(.medium)).lineLimit(2)
+                    Text(title)
+                        .font(.callout.weight(.medium)).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     if rounds > 1 {
                         Text("×\(rounds)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -296,13 +302,14 @@ private struct CallTree: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(9)
+            .padding(compact ? 7 : 9)
             .frame(width: nodeWidth, height: nodeHeight, alignment: .topLeading)
             .contentShape(shape)
-            .background(Color(nsColor: .textBackgroundColor), in: shape)
+            .background(selected ? Color.accentColor.opacity(0.09) : .primary.opacity(0.03), in: shape)
+            .background(Color(nsColor: .controlBackgroundColor), in: shape)
             .shadow(color: .black.opacity(0.06), radius: 3, y: 1)
             .overlay {
-                shape.strokeBorder(border, style: StrokeStyle(lineWidth: selected ? 2 : 1, dash: deviation == nil ? [] : [5, 3]))
+                shape.strokeBorder(border, style: StrokeStyle(lineWidth: selected ? 1.25 : 1, dash: deviation == nil ? [] : [5, 3]))
             }
         }
         .buttonStyle(.plain)
@@ -316,7 +323,7 @@ private struct CallTree: View {
             .font(.callout)
             .foregroundStyle(.secondary)
             .lineLimit(2)
-            .padding(9)
+            .padding(compact ? 7 : 9)
             .frame(width: nodeWidth, height: nodeHeight, alignment: .leading)
             .overlay {
                 RoundedRectangle(cornerRadius: 8).strokeBorder(.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [5, 3]))
@@ -375,7 +382,7 @@ struct ChainCanvas<Content: View>: View {
         }
         // 浮卡按内容定高，避免收起或内容较少时卡片被撑高。
         .frame(height: compact ? min(240, size.height) : nil)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(compact ? Color.clear : Color(nsColor: .controlBackgroundColor))
     }
 }
 

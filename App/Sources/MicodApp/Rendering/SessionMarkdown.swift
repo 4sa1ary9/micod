@@ -48,11 +48,11 @@ struct SessionMarkdown: View {
             .padding(10)
         }
         .fixedSize(horizontal: false, vertical: true)
-        .background(.quaternary.opacity(0.28), in: .rect(cornerRadius: 8))
+        .background(.quaternary.opacity(0.28), in: .rect(cornerRadius: 12))
     }
 
     private func markdownCodeBlock(code: String, language blockLanguage: String?) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         let declared = blockLanguage?.split(whereSeparator: \.isWhitespace).first.map(String.init)
         let syntax = declared ?? language
         let attributed = CodeHighlighting.attributedCodeText(code, language: syntax, colorScheme: colorScheme)
@@ -369,8 +369,8 @@ private enum MarkdownDocumentBuilder {
         let isBold = inline.contains(.stronglyEmphasized) || headerLevel != nil || isTableHeader
         let isItalic = inline.contains(.emphasized)
         let baseSize: CGFloat = {
-            guard let level = headerLevel else { return 14 }
-            return level <= 2 ? 16 : 14
+            guard let level = headerLevel else { return 14.5 }
+            return level <= 2 ? 17 : 15
         }()
 
         var font: NSFont
@@ -415,19 +415,19 @@ private enum MarkdownDocumentBuilder {
                 style.paragraphSpacingBefore = isFirst ? 0 : 8
                 style.paragraphSpacing = isLast ? 0 : 4
             } else if block.listItemOrdinal != nil {
-                style.lineSpacing = 4.0
+                style.lineSpacing = 5
                 style.paragraphSpacing = isLast ? 0 : 4
                 let baseIndent = CGFloat(block.listDepth) * 14
                 style.firstLineHeadIndent = 2 + baseIndent
                 style.headIndent = (block.listOrdered ? 20 : 14) + baseIndent
             } else if block.isBlockQuote {
-                style.lineSpacing = 4.0
+                style.lineSpacing = 5
                 style.paragraphSpacing = isLast ? 0 : 6
                 style.firstLineHeadIndent = 10
                 style.headIndent = 10
             } else {
-                style.lineSpacing = 4.5
-                style.paragraphSpacing = isLast ? 0 : 8
+                style.lineSpacing = 5.5
+                style.paragraphSpacing = isLast ? 0 : 10
             }
 
             let entry = NSMutableAttributedString(attributedString: block.text)
@@ -440,7 +440,7 @@ private enum MarkdownDocumentBuilder {
 
     private static func plainFallback(_ text: String) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
-        style.lineSpacing = 4.5
+        style.lineSpacing = 5.5
         style.lineBreakMode = .byWordWrapping
         return NSAttributedString(string: text, attributes: [
             .font: NSFont.systemFont(ofSize: 14),

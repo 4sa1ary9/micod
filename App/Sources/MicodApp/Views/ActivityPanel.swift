@@ -203,7 +203,7 @@ struct StatusGlyph: View {
             case .task(.running): ("circle.fill", .blue, "运行中", true)
             case .task(.done): ("checkmark", .green, "已完成", false)
             case .task(.failed): ("exclamationmark", .red, "失败", false)
-            case .task(.canceled): ("line.diagonal", .secondary, "已取消", false)
+            case .task(.canceled): ("xmark.circle", .secondary, "已取消", false)
             }
         }
     }

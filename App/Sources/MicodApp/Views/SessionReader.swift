@@ -35,6 +35,7 @@ struct TranscriptTurn: Identifiable, Sendable {
         guard let first = user ?? replies.first, let last = replies.last,
               first.ts > 0, last.ts >= first.ts, last.ts.isFinite else { return nil }
         let seconds = Int(last.ts - first.ts)
+        if seconds >= 3600 { return "\(seconds / 3600) 小时 \(seconds / 60 % 60) 分" }
         return "\(seconds / 60) 分 \(seconds % 60) 秒"
     }
 
@@ -130,27 +131,36 @@ struct SessionReader: View {
             if let terminal {
                 SessionTerminalPane(terminal: terminal, agentName: model.agentName(session.agent), onError: model.report)
             } else {
-                controls
                 GeometryReader { viewport in
-                    let width = min(760, max(1, viewport.size.width - 40))
+                    let width = viewport.size.width
+                    let chain = showPanel && !model.showingChain ? reading.chain : nil
+                    let stacked = chain != nil && width < 750
+                    let margin = (width - 760) / 2
+                    let cardWidth = stacked ? 304 : min(326, max(270, margin - 44))
+                    // 给浮卡留独立空间，滚动条也要避开它。先消耗左侧留白，再缩窄正文。
+                    let right = chain == nil || stacked ? 0 : cardWidth + 24
+                    let left = min(right, max(0, width - 800 - right))
                     VStack(spacing: 0) {
-                        if showPanel, !model.showingChain, let chain = reading.chain {
-                            ChainView(model: model, chain: chain, compact: true)
-                                .frame(width: width)
-                                .frame(maxHeight: viewport.size.height * 0.45)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .background(Color(nsColor: .controlBackgroundColor))
-                                .clipShape(.rect(cornerRadius: 16))
-                                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.primary.opacity(0.08)).allowsHitTesting(false) }
-                                .shadow(color: .black.opacity(0.07), radius: 8, y: 2)
-                                .padding(.vertical, 8)
-                                .transition(.opacity.combined(with: .offset(y: -8)))
+                        if let chain {
+                            panel(chain, width: cardWidth)
+                                .frame(height: stacked ? nil : 0, alignment: .top)
+                                .zIndex(1)
                         }
-                        transcript(width: width)
+                        VStack(spacing: 0) {
+                            transcript(width: min(760, width - left - right - 40))
+                            if let draft { SessionComposer(app: model, reading: reading, draft: draft) }
+                        }
+                        .padding(.leading, left)
+                        .padding(.trailing, right)
                     }
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: showPanel)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: showPanel)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: stacked)
                 }
-                if let draft { SessionComposer(app: model, reading: reading, draft: draft) }
+                .toolbar {
+                    if !model.showingChain, reading.chain != nil || draft?.running != nil {
+                        ToolbarItem(placement: .primaryAction) { controls }
+                    }
+                }
             }
         }
         .task {
@@ -161,13 +171,26 @@ struct SessionReader: View {
         }
     }
 
+    private func panel(_ chain: ChainDetail, width: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return ChainView(model: model, chain: chain, compact: true)
+            .frame(width: width)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(Color(nsColor: .controlBackgroundColor), in: shape)
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(.primary.opacity(0.08)).allowsHitTesting(false) }
+            .shadow(color: .black.opacity(0.09), radius: 12, y: 4)
+            .padding(.trailing, 16).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .transition(.opacity.combined(with: .offset(y: -6)))
+    }
+
     private var controls: some View {
         HStack(spacing: 8) {
             if draft?.running != nil {
                 ProgressView().controlSize(.mini)
                 Text("运行中").foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
             if !model.showingChain, let chain = reading.chain {
                 Button { showPanel.toggle() } label: {
                     VStack(spacing: 3) {
@@ -180,27 +203,24 @@ struct SessionReader: View {
                     }
                     .frame(width: 30, height: 28)
                     .contentShape(Rectangle())
-                    .background(.primary.opacity(showPanel ? 0.08 : 0), in: .rect(cornerRadius: 7))
+                    .foregroundStyle(showPanel ? Color.accentColor : .primary)
                     .overlay(alignment: .topTrailing) {
                         if chain.pendingPlanID != nil || chain.summary.status == .failed {
                             Circle().fill(chain.pendingPlanID != nil ? Color.orange : .red).frame(width: 6, height: 6)
                         }
                     }
                 }
-                .buttonStyle(.plain)
                 .accessibilityLabel(showPanel ? "隐藏编排" : "显示编排")
                 .help(chain.summary.title)
             }
         }
         .font(.callout)
-        .controlSize(.small)
-        .padding(.horizontal, 16).padding(.top, 10)
     }
 
     private func transcript(width: CGFloat) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 25) {
+                LazyVStack(alignment: .leading, spacing: 30) {
                     if showsHeader {
                         VStack(alignment: .leading, spacing: 9) {
                             header
@@ -264,7 +284,7 @@ struct SessionReader: View {
             }
             // 子会话的标题往往是整段任务说明，只显示前两行，完整内容在第一条消息里。
             Text(session.title)
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: 21, weight: .semibold))
                 .lineLimit(2)
                 .help(session.title)
                 .accessibilityAddTraits(.isHeader)
@@ -273,10 +293,8 @@ struct SessionReader: View {
                 metadata(session, compact: false).fixedSize(horizontal: true, vertical: false)
                 metadata(session, compact: true)
             }
-            .font(.caption)
+            .font(.callout)
             .foregroundStyle(.secondary)
-
-            Divider()
         }
     }
 
@@ -335,7 +353,7 @@ struct SessionReader: View {
     private func turnView(_ turn: TranscriptTurn, width: CGFloat, proxy: ScrollViewProxy) -> some View {
         let final = finalReply(for: turn)
         let steps = steps(for: turn, final: final)
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 8) {
             if let user = turn.user {
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
@@ -362,7 +380,24 @@ struct SessionReader: View {
         _ turn: TranscriptTurn, steps: [TranscriptStep], proxy: ScrollViewProxy
     ) -> some View {
         let expanded = expansion(turn.id, in: $expandedTurns)
-        return DisclosureGroup(isExpanded: expanded) {
+        return VStack(alignment: .leading, spacing: 6) {
+            let duration = turn.elapsed.map { " · 用时 \($0)" } ?? ""
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                    expanded.wrappedValue.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text("已处理 \(steps.count) 步\(duration)")
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                        .rotationEffect(.degrees(expanded.wrappedValue ? 90 : 0))
+                }
+                .font(.callout).foregroundStyle(.secondary)
+                .frame(minHeight: 24)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded.wrappedValue ? "已展开" : "已折叠")
             if expanded.wrappedValue {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(steps) { step in
@@ -387,16 +422,10 @@ struct SessionReader: View {
                         }
                     }
                 }
-                .padding(.top, 8)
+                .padding(.leading, 13)
+                .overlay(alignment: .leading) { Capsule().fill(.quaternary).frame(width: 2) }
             }
-        } label: {
-            let duration = turn.elapsed.map { " · 用时 \($0)" } ?? ""
-            Text("已处理 · \(steps.count) 步\(duration)")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
         }
-        .padding(9)
-        .background(.quaternary.opacity(0.32), in: .rect(cornerRadius: 8))
     }
 
     private func toolEntry(_ entry: TranscriptStep.ToolEntry, proxy: ScrollViewProxy) -> some View {
@@ -522,15 +551,15 @@ private struct UserMessageBubble: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 2) {
             Text(verbatim: message.text.trimmingCharacters(in: .newlines))
-                .font(.system(size: 14))
-                .lineSpacing(3)
+                .font(.system(size: 14.5))
+                .lineSpacing(4)
                 .lineLimit(expandedUser == message.seq ? nil : 4)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
-                .padding(.horizontal, 13).padding(.vertical, 7)
-                .background(Color.accentColor.opacity(0.1), in: .rect(cornerRadius: 14))
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(Color.accentColor.opacity(0.105), in: .rect(cornerRadius: 16))
                 .overlay {
-                    if highlighted { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.accentColor) }
+                    if highlighted { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.accentColor) }
                 }
                 .contentShape(Rectangle())
                 .simultaneousGesture(TapGesture().onEnded { expandedUser = message.seq })
@@ -541,7 +570,7 @@ private struct UserMessageBubble: View {
             }
             .buttonStyle(.plain).labelStyle(.iconOnly)
             .font(.caption).foregroundStyle(.secondary)
-            .frame(height: 22)
+            .frame(height: 19)
             .opacity(hovered ? 1 : 0)
             .allowsHitTesting(hovered)
         }

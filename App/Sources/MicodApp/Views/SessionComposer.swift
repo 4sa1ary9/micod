@@ -279,25 +279,33 @@ struct SessionComposer: View {
                                    selection: $draft.effort)
                         }
                     }
-                    .labelsHidden().controlSize(.small).disabled(reason != nil)
+                    .labelsHidden().controlSize(.small).foregroundStyle(.secondary).disabled(reason != nil)
                 }
                 .scrollIndicators(.hidden)
-                if draft.running != nil {
-                    Button("停止", systemImage: "stop.fill") { draft.stop() }
-                } else {
-                    Button("发送", systemImage: "arrow.up", action: submit)
-                        .disabled(reason != nil || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                let running = draft.running != nil
+                let disabled = !running && (reason != nil || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button {
+                    if running { draft.stop() } else { submit() }
+                } label: {
+                    Image(systemName: running ? "stop.fill" : "arrow.up")
+                        .font(.system(size: running ? 12 : 15, weight: .semibold))
+                        .foregroundStyle(disabled ? Color.secondary : .white)
+                        .frame(width: 29, height: 29)
+                        .background(disabled ? Color.primary.opacity(0.07) : Color.accentColor, in: Circle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(running ? "停止" : "发送")
+                .help(running ? "停止" : "发送")
+                .disabled(disabled)
             }
-            .buttonStyle(.borderedProminent).buttonBorderShape(.circle).labelStyle(.iconOnly)
         }
-        .padding(12)
+        .padding(.horizontal, 15).padding(.top, 14).padding(.bottom, 10)
         .background(colorScheme == .light ? Color.white : Color(nsColor: .controlBackgroundColor),
-                    in: .rect(cornerRadius: 19))
-        .overlay { RoundedRectangle(cornerRadius: 19).strokeBorder(.primary.opacity(0.1)).allowsHitTesting(false) }
-        .shadow(color: .black.opacity(0.07), radius: 8, y: 2)
+                    in: .rect(cornerRadius: 21))
+        .overlay { RoundedRectangle(cornerRadius: 21).strokeBorder(.primary.opacity(0.1)).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(0.09), radius: 12, y: 3)
         .frame(maxWidth: 760)
-        .padding(.horizontal, 16).padding(.bottom, 14)
+        .padding(.horizontal, 20).padding(.bottom, 18)
         .task(id: agent?.executable) {
             guard let agent, agent.available else { return }
             do {

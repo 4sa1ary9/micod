@@ -127,7 +127,7 @@ struct SessionSidebar: View {
     }
 
     private func sectionTitle(_ text: String) -> some View {
-        Text(text).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+        Text(text).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
             .padding(.leading, 8).frame(height: 30)
     }
 
@@ -171,7 +171,7 @@ struct SessionSidebar: View {
     private var header: some View {
         VStack(spacing: 6) {
             HStack(spacing: 12) {
-                Text("micod").font(.system(size: 17, weight: .semibold))
+                Text("micod").font(.system(size: 19, weight: .bold, design: .rounded))
                 Spacer()
                 agentFilter
                 Button("搜索会话", systemImage: "magnifyingglass") {
@@ -197,7 +197,7 @@ struct SessionSidebar: View {
                 .background(.primary.opacity(0.06), in: .rect(cornerRadius: 8))
             }
             SidebarButton { newSession() } label: {
-                Label("新建会话", systemImage: "square.and.pencil").frame(height: 31)
+                Label("新建会话", systemImage: "square.and.pencil").fontWeight(.medium).frame(height: 33)
             }
             .keyboardShortcut("n")
             .disabled(!model.registeredAgents.contains(where: \.available))
@@ -258,12 +258,12 @@ struct SessionSidebar: View {
                     UserDefaults.standard.set(workspaceExpansion, forKey: "sidebarWorkspaceExpansion")
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: workspace == nil ? "tray" : "folder")
-                            .foregroundStyle(expanded ? Color.primary : .secondary)
+                        Image(systemName: workspace == nil ? "tray" : expanded ? "folder.fill" : "folder")
+                            .foregroundStyle(expanded ? Color.accentColor.opacity(0.85) : .secondary)
                             .frame(width: 15)
-                        Text(name).lineLimit(1)
+                        Text(name).fontWeight(.medium).lineLimit(1)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 31, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .accessibilityValue(expanded ? "已展开" : "已折叠")
@@ -359,7 +359,7 @@ struct SessionSidebar: View {
                     TitleActions(model: model, target: .chain(chainID), title: group.title)
                 }
                 Button {
-                    chainExpansion[chainID] = !expanded
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) { chainExpansion[chainID] = !expanded }
                     UserDefaults.standard.set(chainExpansion, forKey: "sidebarChainExpansion")
                 } label: {
                     Image(systemName: expanded ? "minus" : "plus")
@@ -376,8 +376,8 @@ struct SessionSidebar: View {
             }
         }
         .padding(4)
-        .background(.primary.opacity(0.055), in: .rect(cornerRadius: 11))
-        .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(.primary.opacity(0.07)).allowsHitTesting(false) }
+        .background(.thinMaterial, in: .rect(cornerRadius: 14))
+        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.07)).allowsHitTesting(false) }
     }
 
     private func searchRow(_ hit: SessionSearchHit, now: Date) -> some View {
@@ -528,7 +528,7 @@ private struct SidebarTree: View {
         let columns = CGFloat((nodes.map(\.depth).max() ?? 0) + 1)
         let height = ((nodes.last?.row ?? 0) + 1) * 52
         GeometryReader { bounds in
-            let gap: CGFloat = 22
+            let gap: CGFloat = 16
             let width = max(86, (bounds.size.width - gap * (columns - 1)) / columns)
             let canvasWidth = columns * (width + gap) - gap
             let center = { (node: Branch) in
@@ -566,7 +566,7 @@ private struct SidebarTree: View {
         let agent = task?.agent ?? group.root.session.agent
         let selected = !model.showingChain && node != nil && model.sessionID == node?.id
         let status = task.map { StatusGlyph.Status.task($0.status) } ?? .chain(group.chainStatus ?? .idle)
-        let shape = RoundedRectangle(cornerRadius: 8)
+        let shape = RoundedRectangle(cornerRadius: 10)
         return Button {
             if let node { model.openSession(node.id) }
         } label: {
@@ -594,9 +594,10 @@ private struct SidebarTree: View {
         }
         .buttonStyle(.plain)
         .disabled(node == nil)
+        .background(selected ? Color.accentColor.opacity(0.11) : .clear, in: shape)
         .background(Color(nsColor: .controlBackgroundColor), in: shape)
         .overlay {
-            shape.strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.12), lineWidth: selected ? 1.5 : 1)
+            shape.strokeBorder(selected ? Color.accentColor.opacity(0.5) : Color.primary.opacity(0.06), lineWidth: 1)
                 .allowsHitTesting(false)
         }
         .overlay(alignment: .bottomTrailing) {
@@ -631,20 +632,20 @@ private struct SidebarSessionRow: View {
             } label: {
                 HStack(spacing: 7) {
                     if let number {
-                        Text("\(number).").monospacedDigit().foregroundStyle(.secondary)
+                        Text("\(number)").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(minWidth: 18)
                     } else {
                         AgentBadge(agent: session.agent, model: model, size: 15)
                     }
-                    Text(verbatim: session.title).lineLimit(1)
+                    Text(verbatim: session.title).lineLimit(number == nil ? 1 : 2)
                     Spacer(minLength: 0)
                     if model.terminals[session.id]?.isRunning == true {
                         Image(systemName: "terminal").font(.caption2).help("内置终端运行中")
                     }
                     if model.drafts[session.id]?.running != nil { ProgressView().controlSize(.mini) }
                 }
-                .padding(.leading, pinned || number != nil ? 8 : 31)
+                .padding(.leading, 8)
                 .padding(.trailing, 4)
-                .frame(height: 31)
+                .frame(height: number == nil ? 33 : 42)
                 .contentShape(Rectangle())
             }
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -671,8 +672,9 @@ private struct SidebarSessionRow: View {
         .buttonStyle(.plain)
         .font(.system(size: 13))
         .padding(.trailing, 5)
-        .background(.primary.opacity(selected ? 0.10 : (hovered ? 0.06 : 0)), in: .rect(cornerRadius: 8))
+        .background(selected ? Color.accentColor.opacity(0.14) : .primary.opacity(hovered ? 0.055 : 0), in: .rect(cornerRadius: 9))
         .contentShape(Rectangle())
+        .padding(.leading, pinned || number != nil ? 0 : 23)
         .onHover { hovered = $0 }
         .contextMenu { SessionActions(model: model, session: session, canPin: number == nil) }
     }
@@ -704,7 +706,11 @@ private struct SubagentButton: View {
             .accessibilityLabel("\(node.children.count) 个子会话")
             .popover(isPresented: $showing, arrowEdge: .trailing) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("子会话").font(.headline).padding(.horizontal, 7)
+                    HStack {
+                        Text("子会话").font(.headline)
+                        Text("\(node.children.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 5)
                     ScrollView {
                         LazyVStack(spacing: 1) {
                             ForEach(Array(node.children.enumerated()), id: \.element.id) { index, child in
@@ -712,9 +718,9 @@ private struct SubagentButton: View {
                             }
                         }
                     }
-                    .frame(height: min(330, CGFloat(node.children.count) * 32))
+                    .frame(height: min(344, CGFloat(node.children.count) * 43))
                 }
-                .frame(width: 285)
+                .frame(width: 320)
                 .padding(10)
                 .onChange(of: model.sessionID) { showing = false }
             }

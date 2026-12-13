@@ -8,10 +8,10 @@ struct Swimlane: View {
     var compact = false
     @State private var zoom: CGFloat = 1
 
-    private var labelWidth: CGFloat { compact ? 94 : 116 }
+    private var labelWidth: CGFloat { compact ? 102 : 116 }
     private let rulerHeight: CGFloat = 32
-    private let rowHeight: CGFloat = 35
-    private let barHeight: CGFloat = 24
+    private let rowHeight: CGFloat = 40
+    private let barHeight: CGFloat = 26
     private let rightPadding: CGFloat = 42
     private let unit: CGFloat = 4
     private var origin: Date { chain.summary.createdAt }
@@ -112,11 +112,13 @@ struct Swimlane: View {
         let plotWidth = x(layout.duration) + rightPadding
         let rootY = rulerHeight + rowHeight / 2
         let tick = tickSpacing(pointsPerSecond: pointsPerSecond, duration: layout.duration)
-        let ticks = Array(stride(from: 0.0, through: layout.duration, by: tick))
+        let ticks = compact && tick > layout.duration
+            ? [0, layout.duration]
+            : Array(stride(from: 0.0, through: layout.duration, by: tick))
         let taskBars = Dictionary(uniqueKeysWithValues: layout.bars.map { ($0.id, $0) })
         return ZStack(alignment: .topLeading) {
             Canvas { context, _ in
-                let separator = Color(nsColor: .separatorColor)
+                let separator = Color.primary.opacity(0.09)
                 func line(_ from: CGPoint, _ to: CGPoint, tint: Color = separator, dash: [CGFloat] = []) {
                     let path = Path { path in
                         path.move(to: from)
@@ -219,7 +221,7 @@ struct Swimlane: View {
         HStack(spacing: 5) {
             if let agent { AgentBadge(agent: agent, model: model, size: 17) }
             Text(root ? "主会话" : agent.map { model.agentName($0) } ?? "未知 Agent")
-                .lineLimit(1)
+                .lineLimit(1).minimumScaleFactor(0.82)
                 .font(.caption.weight(.medium))
         }
         .frame(width: labelWidth - 15, alignment: .leading)
@@ -229,7 +231,7 @@ struct Swimlane: View {
         agent: String?, title: String, status: StatusGlyph.Status, width: CGFloat,
         selected: Bool, deviation: String? = nil, action: @escaping () -> Void
     ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 5)
+        let shape = RoundedRectangle(cornerRadius: 8)
         let tint = agent.map { AgentBadge.tint(for: $0, model: model) } ?? .secondary
         let state = status.appearance
         return Button(action: action) {
@@ -243,15 +245,11 @@ struct Swimlane: View {
             .padding(.horizontal, width >= 47 ? 5 : 1)
             .frame(width: width, height: barHeight, alignment: width >= 47 ? .leading : .center)
             .clipped()
+            .background((selected ? Color.accentColor : tint).opacity(0.13), in: shape)
             .background(Color(nsColor: .controlBackgroundColor), in: shape)
-            .background(tint.opacity(0.16), in: shape)
-            .overlay { shape.fill(tint.opacity(0.13)).allowsHitTesting(false) }
             .overlay {
-                shape.strokeBorder(state.color.opacity(0.85),
+                shape.strokeBorder(selected ? Color.accentColor.opacity(0.7) : state.color.opacity(0.35),
                                    style: StrokeStyle(lineWidth: 1, dash: deviation == nil ? [] : [4, 2]))
-            }
-            .overlay {
-                if selected { shape.stroke(Color.accentColor, lineWidth: 2).padding(-2).allowsHitTesting(false) }
             }
             .contentShape(shape)
         }
@@ -269,6 +267,9 @@ struct Swimlane: View {
 
     private func tickLabel(_ seconds: TimeInterval) -> String {
         let total = Int(seconds)
+        if total >= 3600 {
+            return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
+        }
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 }
