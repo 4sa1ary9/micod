@@ -109,6 +109,7 @@ struct SessionReader: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingChart = false
     @State private var chartOnRight = false
+    @State private var chartClosedAt = Date.distantPast
     @State private var childrenExpanded = false
     @State private var expandedTurns: Set<Int> = []
     @State private var expandedEntries: Set<Int> = []
@@ -146,7 +147,7 @@ struct SessionReader: View {
                             if narrow {
                                 // 弹窗锚在阅读区边缘，给正文留出完整的阅读宽度。
                                 Color.clear.frame(width: 1, height: 1)
-                                    .popover(isPresented: $showingChart, arrowEdge: chartOnRight ? .trailing : .leading) {
+                                    .popover(isPresented: chartPresented, arrowEdge: chartOnRight ? .trailing : .leading) {
                                         ChainView(model: model, chain: chain, compact: true, chartOnly: true)
                                             .frame(width: chartOnRight ? 300 : 240)
                                     }
@@ -172,6 +173,16 @@ struct SessionReader: View {
             do {
                 model.drafts[session.id] = try SessionDraft(agent: session.agent)
             } catch { model.report(error) }
+        }
+    }
+
+    /// 弹窗因点击外部关闭时同步记下时间，胶囊按钮据此忽略同一次点击。
+    private var chartPresented: Binding<Bool> {
+        Binding {
+            showingChart
+        } set: { open in
+            if !open, showingChart { chartClosedAt = .now }
+            showingChart = open
         }
     }
 
@@ -203,6 +214,8 @@ struct SessionReader: View {
             if !model.showingChain, let chain = reading.chain {
                 if narrow && showPanel {
                     Button {
+                        // 点胶囊时弹窗已在按下鼠标时因点击外部而关闭，松开时不要再把它打开。
+                        guard showingChart || Date.now.timeIntervalSince(chartClosedAt) > 0.3 else { return }
                         if let window = NSApp.windows.first(where: { $0.frameAutosaveName == "micod-main" }),
                            let screen = window.screen {
                             chartOnRight = screen.visibleFrame.maxX - window.frame.maxX >= 320
