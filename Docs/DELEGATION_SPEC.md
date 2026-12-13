@@ -124,13 +124,15 @@ workspace(id, name, roots_json, git_remotes_json, created_at)
 session(id TEXT PRIMARY KEY,            -- "<agent>:<native_id>"
         agent, native_id, workspace_id, cwd, title,
         started_at, updated_at, origin,  -- indexed | launched；时间为 Unix 秒
-        parent_session_id, source_path, message_count, title_source) -- native | fallback | node | unknown
+        parent_session_id, source_path, message_count, title_source, -- native | fallback | node | unknown
+        archived INTEGER NOT NULL DEFAULT 0) -- 只同步原生归档状态
 session_file_position(session_id, path, modified_at, size, meta_modified_at, meta_size)  -- 增量位置
 session_index_status(agent, session_count, failure_count, synced_at, storage_error)
 message(session_id, seq, role, kind, text, ts, fork_after_id, checkpoint_id)  -- 分叉边界和文件检查点可空
 message_fts USING fts5(text, content='message', tokenize='trigram')
 title_override(type, id, title, source, PRIMARY KEY(type, id)) -- session | chain，manual | generated
 hidden_session(session_id TEXT PRIMARY KEY)  -- 仅在 micod 隐藏，重建索引时保留
+visible_session  -- 视图，从未归档且未移除的根递归取可见原生子会话
 chain(id, workspace_id, title, root_session_id, root_agent, cwd, created_at, updated_at, manual) -- 手动组卡时 manual = 1
 manual_link(session_id TEXT PRIMARY KEY, chain_id REFERENCES chain(id))
 plan(id, chain_id, version, title, mode, status, goal, nodes_json, user_note, created_at, decided_at)

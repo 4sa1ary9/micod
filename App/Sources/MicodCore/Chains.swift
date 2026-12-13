@@ -14,6 +14,16 @@ public struct ChainSummary: Identifiable, Sendable {
     public let status: ChainStatus
     public let taskCount: Int
 
+    fileprivate init(session: Session) {
+        id = session.id
+        title = session.title
+        workspaceID = session.workspaceID
+        createdAt = Date(timeIntervalSince1970: session.startedAt)
+        updatedAt = Date(timeIntervalSince1970: session.updatedAt)
+        status = .idle
+        taskCount = 0
+    }
+
     fileprivate init(_ row: Row) {
         id = row["id"]
         title = row["title"]
@@ -39,7 +49,7 @@ public struct ChainNode: Identifiable, Sendable {
     }
 
     public let id: String
-    public let parentID: String?
+    public internal(set) var parentID: String?
     public let agent: String
     public let title: String
     public let rounds: [TaskRecord]
@@ -67,6 +77,8 @@ public struct ChainDetail: Sendable {
     public let placeholders: [PlanNode]
     public let taskNodeTitles: [String: String]
     public let logDirectory: URL
+
+    public let nativeOnly: Bool
 }
 
 extension SessionLibrary {
@@ -83,6 +95,16 @@ extension SessionLibrary {
             try Row.fetchAll($0, sql: sql + " ORDER BY c.updated_at DESC, c.rowid DESC", arguments: arguments)
                 .map(ChainSummary.init)
         }
+    }
+
+    public func sessionChart(for group: SessionGroup) throws -> ChainDetail? {
+        if let id = group.chainID { return try chainDetail(id: id) }
+        guard !group.root.children.isEmpty else { return nil }
+        let root = group.root.session
+        return ChainDetail(summary: ChainSummary(session: root), rootSessionID: root.nativeID,
+                           rootAgent: root.agent, cwd: root.cwd, tasks: [], confirmedPlan: [], pendingPlanID: nil,
+                           concurrency: [], nodes: [], placeholders: [], taskNodeTitles: [:],
+                           logDirectory: store.home.appending(path: "logs"), nativeOnly: true)
     }
 
     public func chainDetail(id: String) throws -> ChainDetail? {
@@ -124,7 +146,7 @@ extension SessionLibrary {
                                rootAgent: row["root_agent"], cwd: row["cwd"], tasks: tasks,
                                confirmedPlan: plan, pendingPlanID: pending, concurrency: concurrency,
                                nodes: nodes, placeholders: plan.filter { !usedKeys.contains($0.key) },
-                               taskNodeTitles: titles, logDirectory: store.home.appending(path: "logs"))
+                               taskNodeTitles: titles, logDirectory: store.home.appending(path: "logs"), nativeOnly: false)
         }
     }
 
@@ -182,7 +204,21 @@ extension SessionLibrary {
             SELECT s.* FROM manual_link l JOIN visible_session s ON s.id = l.session_id
             WHERE l.chain_id = ? ORDER BY s.started_at, s.id
             """, arguments: [id]).map(Session.init)
-        return groupNodes(tasks: tasks, plan: plan) + linked.map {
+        let excluded = try Set(String.fetchAll(db, sql: """
+            SELECT session_id FROM hidden_session UNION
+            SELECT id FROM session WHERE id NOT IN (SELECT id FROM visible_session)
+            """))
+        var visible = groupNodes(tasks: tasks, plan: plan)
+        // 保留原有的节点次序，隐藏节点的下级委派接到它原来的位置。
+        for node in visible where node.sessionID.map(excluded.contains) == true {
+            guard let index = visible.firstIndex(where: { $0.id == node.id }) else { continue }
+            let parent = visible.remove(at: index).parentID
+            var children = visible.filter { $0.parentID == node.id }
+            visible.removeAll { $0.parentID == node.id }
+            for i in children.indices { children[i].parentID = parent }
+            visible.insert(contentsOf: children, at: index)
+        }
+        return visible + linked.map {
             ChainNode(id: $0.id, parentID: nil, agent: $0.agent, title: $0.title,
                       rounds: [], deviation: nil, linkedSession: $0)
         }

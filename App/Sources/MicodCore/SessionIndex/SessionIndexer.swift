@@ -4,6 +4,7 @@ import notify
 
 public struct SessionSources: Sendable {
     public let claudeProjects: URL
+    public let claudeDesktop: URL
     public let codexState: URL
     public let codexSessions: URL
     public let openCode: URL
@@ -13,6 +14,7 @@ public struct SessionSources: Sendable {
     public init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.init(
             claudeProjects: home.appending(path: ".claude/projects"),
+            claudeDesktop: home.appending(path: "Library/Application Support/Claude/claude-code-sessions"),
             codexState: home.appending(path: ".codex/state_5.sqlite"),
             codexSessions: home.appending(path: ".codex/sessions"),
             openCode: home.appending(path: ".local/share/opencode/opencode.db"),
@@ -22,10 +24,11 @@ public struct SessionSources: Sendable {
     }
 
     public init(
-        claudeProjects: URL, codexState: URL, codexSessions: URL, openCode: URL,
+        claudeProjects: URL, claudeDesktop: URL, codexState: URL, codexSessions: URL, openCode: URL,
         antigravityDesktop: URL, antigravityCLI: URL
     ) {
         self.claudeProjects = claudeProjects
+        self.claudeDesktop = claudeDesktop
         self.codexState = codexState
         self.codexSessions = codexSessions
         self.openCode = openCode
@@ -98,6 +101,7 @@ struct SessionFilePosition: Equatable {
 }
 
 struct IndexedSession {
+    let archived: Bool
     let session: Session
     let position: SessionFilePosition?
 }
@@ -139,12 +143,12 @@ struct AgentSessionSync {
                     SessionFilePosition(path: $0, modifiedAt: row["modified_at"], size: row["size"],
                                         metaModifiedAt: row["meta_modified_at"], metaSize: row["meta_size"])
                 }
-                return (session.nativeID, IndexedSession(session: session, position: position))
+                return (session.nativeID, IndexedSession(archived: row["archived"], session: session, position: position))
             })
         }
     }
 
-    mutating func visit(_ nativeID: String, load: (IndexedSession?) throws -> SessionUpdate) throws {
+    mutating func visit(_ nativeID: String, archived: Bool = false, load: (IndexedSession?) throws -> SessionUpdate) throws {
         guard seen.insert(nativeID).inserted else { return }
         let old = existing[nativeID]
         let update: SessionUpdate
@@ -171,19 +175,20 @@ struct AgentSessionSync {
             session.origin = .indexed
         }
         session.messageCount = update.messages?.count ?? old?.session.messageCount ?? 0
-        guard full || old?.session != session || old?.position != update.position || update.messages != nil else { return }
+        guard full || old?.archived != archived || old?.session != session || old?.position != update.position || update.messages != nil else { return }
         try store.pool.write { db in
             try db.execute(sql: """
                 INSERT INTO session (id, agent, native_id, workspace_id, cwd, title, started_at, updated_at,
-                                     origin, parent_session_id, source_path, message_count, title_source)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                     origin, parent_session_id, source_path, message_count, title_source, archived)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET workspace_id = excluded.workspace_id, cwd = excluded.cwd,
                     title = excluded.title, started_at = excluded.started_at, updated_at = excluded.updated_at,
                     origin = excluded.origin, parent_session_id = excluded.parent_session_id,
-                    source_path = excluded.source_path, message_count = excluded.message_count, title_source = excluded.title_source
+                    source_path = excluded.source_path, message_count = excluded.message_count, title_source = excluded.title_source,
+                    archived = excluded.archived
                 """, arguments: [session.id, agent, nativeID, session.workspaceID, session.cwd, session.title,
                                   session.startedAt, session.updatedAt, session.origin, session.parentSessionID,
-                                  session.sourcePath, session.messageCount, session.titleSource])
+                                  session.sourcePath, session.messageCount, session.titleSource, archived])
             if let messages = update.messages {
                 try db.execute(sql: "DELETE FROM message WHERE session_id = ?", arguments: [session.id])
                 let insert = try db.makeStatement(sql: """

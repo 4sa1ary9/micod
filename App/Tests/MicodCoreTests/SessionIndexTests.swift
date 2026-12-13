@@ -20,6 +20,7 @@ private struct FixtureIndex {
         try FileManager.default.copyItem(at: fixtures, to: copy)
         let sources = SessionSources(
             claudeProjects: copy.appending(path: "claude/projects"),
+            claudeDesktop: copy.appending(path: "claude/desktop"),
             codexState: copy.appending(path: "codex/state_5.sqlite"),
             codexSessions: copy.appending(path: "codex/sessions"),
             openCode: copy.appending(path: "opencode/opencode.db"),
@@ -354,4 +355,68 @@ private struct FixtureIndex {
     #expect(try library.session(id: FixtureIndex.openCodeID) == nil)
     #expect(try library.session(id: FixtureIndex.codexID) == nil)
     #expect(try library.session(id: FixtureIndex.claudeID) != nil)
+}
+
+@Test func nativeArchivesHideAndRestoreWholeFamiliesWithoutChangingMicodRemoval() throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let fixture = try FixtureIndex(home)
+    let sources = fixture.indexer.sources
+    let library = fixture.library
+    _ = try fixture.sync()
+    let roots = [FixtureIndex.claudeID, FixtureIndex.codexID, FixtureIndex.openCodeID]
+    let children = try roots.map { id in try #require(try library.childSessions(of: id).first).id }
+    let directory = sources.claudeDesktop.appending(path: "account/org")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let metadata = directory.appending(path: "local_1.json")
+    func archive(_ enabled: Bool) throws {
+        let json = #"{"isArchived":\#(enabled),"cliSessionId":"new","priorCliSessionIds":["56d43690-efe6-46b0-8be4-81fc3cfd9a9b"]}"#
+        try Data(json.utf8).write(to: metadata)
+        try DatabaseQueue(path: sources.codexState.path).write { db in
+            try db.execute(sql: "UPDATE threads SET archived = ? WHERE source = 'exec'", arguments: [enabled])
+        }
+        try DatabaseQueue(path: sources.openCode.path).write { db in
+            try db.execute(sql: "UPDATE session_v2 SET time_archived = ? WHERE parent_id IS NULL",
+                           arguments: [enabled ? 123 : nil])
+        }
+        _ = try fixture.sync()
+    }
+    try archive(true)
+    for id in roots + children { #expect(try library.session(id: id) == nil) }
+    #expect(try library.search("Python").isEmpty)
+    #expect(try library.hiddenSessions().isEmpty)
+    try library.setHidden(true, id: roots[0])
+    try archive(false)
+    #expect(try library.session(id: children[0]) == nil)
+    try library.setHidden(false, id: roots[0])
+    for id in roots + children { #expect(try library.session(id: id) != nil) }
+    #expect(try library.search("Python").contains { $0.sessionID == children[0] })
+}
+
+@Test func attachedThreadsNestUnderVisibleParentsOnly() throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let fixture = try FixtureIndex(home)
+    let db = try DatabaseQueue(path: fixture.indexer.sources.codexState.path)
+    try db.write { db in
+        try db.execute(sql: """
+            INSERT INTO threads(id, rollout_path, created_at, updated_at, source, cwd, title, attached_thread_parent_id)
+            VALUES ('side', '', 10, 15, '{"custom":"chatgpt"}', '', 'side', '01a265fd-0000-7000-8000-00000000f1c0')
+            """)
+    }
+    _ = try fixture.sync()
+    let library = fixture.library
+    let root = FixtureIndex.codexID
+    let group = try #require(try library.sessionGroups()[nil]?.first { $0.id == root })
+    let child = try #require(group.root.children.first)
+    #expect(group.subagentRows(expanded: [])[root]?.count == 1)
+    #expect(group.subagentRows(expanded: [root])[root]?.map(\.id) == [root, child.id])
+    #expect(group.subagentRows(expanded: [root, child.id])[root]?.map(\.depth) == [0, 1, 2])
+    try library.setHidden(true, id: root)
+    #expect(try library.session(id: "codex:side") == nil)
+    try library.setHidden(false, id: root)
+    try db.write { try $0.execute(sql: "DELETE FROM threads WHERE source = 'exec'") }
+    _ = try fixture.sync()
+    #expect(try library.sessionGroups().values.joined().allSatisfy { $0.root.session.agent != "codex" })
+    #expect(try library.session(id: "codex:side") == nil)
 }

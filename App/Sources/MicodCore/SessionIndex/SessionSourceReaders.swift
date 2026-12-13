@@ -4,7 +4,18 @@ import GRDB
 extension SessionSources {
     func readClaude(_ run: inout AgentSessionSync) throws {
         let sources: [(url: URL, id: String, parent: String?)]
+        var archived = Set<String>()
         do {
+            for account in try children(of: claudeDesktop) where account.hasDirectoryPath {
+                for organization in try children(of: account) where organization.hasDirectoryPath {
+                    for file in try children(of: organization) where file.lastPathComponent.hasPrefix("local_") && file.pathExtension == "json" {
+                        let meta = try historyObject(Data(contentsOf: file))
+                        guard meta["isArchived"] as? Bool == true else { continue }
+                        if let id = meta["cliSessionId"] as? String { archived.insert(id) }
+                        archived.formUnion(meta["priorCliSessionIds"] as? [String] ?? [])
+                    }
+                }
+            }
             sources = try children(of: claudeProjects).filter(\.hasDirectoryPath).flatMap { project in
                 try children(of: project).flatMap { entry -> [(URL, String, String?)] in
                     if entry.pathExtension == "jsonl", !entry.hasDirectoryPath {
@@ -26,7 +37,7 @@ extension SessionSources {
             return
         }
         for (url, id, parent) in sources {
-            try run.visit(id) { old in
+            try run.visit(id, archived: archived.contains(id)) { old in
                 guard var position = try SessionFilePosition.read(url) else {
                     throw MicodError("会话文件已移除")
                 }
@@ -146,7 +157,7 @@ extension SessionSources {
         do {
             rows = try readHistoryDB(codexState) { db in
                 try Row.fetchAll(db, sql: """
-                    SELECT id, rollout_path, cwd, name, title, first_user_message, source, attached_thread_parent_id,
+                    SELECT id, archived, rollout_path, cwd, name, title, first_user_message, source, attached_thread_parent_id,
                            coalesce(created_at_ms, created_at * 1000) AS created_ms,
                            coalesce(updated_at_ms, updated_at * 1000) AS updated_ms
                     FROM threads
@@ -161,12 +172,12 @@ extension SessionSources {
                 run.failures += 1
                 continue
             }
-            try run.visit(id) { old in
+            try run.visit(id, archived: row["archived"]) { old in
                 let source: String? = row["source"]
                 let sourceJSON = source.flatMap { try? historyObject($0) }
                 let subagent = sourceJSON?["subagent"] as? HistoryJSON
                 let spawn = subagent?["thread_spawn"] as? HistoryJSON
-                let parent = sourceJSON == nil ? row["attached_thread_parent_id"] as String? : spawn?["parent_thread_id"] as? String
+                let parent = nonempty(spawn?["parent_thread_id"] as? String) ?? (row["attached_thread_parent_id"] as String?)
                 // Codex 派生的子代理没有标题，退回它的任务路径（如 /root/verify_multiply）或代号。
                 let spawnName = (spawn?["agent_path"] as? String).flatMap { nonempty($0.split(separator: "/").last.map(String.init)) }
                     ?? nonempty(spawn?["agent_nickname"] as? String)
@@ -255,7 +266,7 @@ extension SessionSources {
             db = try openHistoryDB(openCode)
             rows = try db.read { db in
                 _ = try db.makeStatement(sql: messagesSQL)
-                return try Row.fetchAll(db, sql: "SELECT id, parent_id, directory, title, time_created, time_updated FROM session_v2")
+                return try Row.fetchAll(db, sql: "SELECT id, parent_id, directory, title, time_created, time_updated, time_archived FROM session_v2")
             }
         } catch {
             run.sourceFailed(error)
@@ -266,7 +277,7 @@ extension SessionSources {
                 run.failures += 1
                 continue
             }
-            try run.visit(id) { old in
+            try run.visit(id, archived: (row["time_archived"] as Int64?) != nil) { old in
                 let start = try row.decode(Double.self, forColumn: "time_created") / 1000
                 let end = try row.decode(Double.self, forColumn: "time_updated") / 1000
                 let session = Session(agent: "opencode", nativeID: id, cwd: row["directory"] ?? "",

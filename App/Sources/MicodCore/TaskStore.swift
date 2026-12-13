@@ -334,6 +334,22 @@ struct TaskStore: Sendable {
                 CREATE INDEX manual_link_chain ON manual_link(chain_id);
                 """)
         }
+        migrator.registerMigration("session-visibility") { db in
+            try db.execute(sql: """
+                ALTER TABLE session ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+                DROP VIEW visible_session;
+                CREATE VIEW visible_session AS
+                    WITH RECURSIVE visible(id) AS (
+                        SELECT id FROM session
+                        WHERE (parent_session_id IS NULL OR (origin = 'launched' AND parent_session_id NOT LIKE agent || ':%'))
+                          AND archived = 0 AND id NOT IN (SELECT session_id FROM hidden_session)
+                        UNION
+                        SELECT s.id FROM session s JOIN visible v ON s.parent_session_id = v.id
+                        WHERE s.archived = 0 AND s.id NOT IN (SELECT session_id FROM hidden_session)
+                    )
+                    SELECT s.* FROM display_session s JOIN visible v ON v.id = s.id;
+                """)
+        }
         return migrator
     }
 }

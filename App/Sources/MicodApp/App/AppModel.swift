@@ -24,6 +24,7 @@ final class AppModel {
     private(set) var activityError: String?
     private(set) var workspaces: [Workspace] = []
     private(set) var sessionGroups: [String?: [SessionGroup]] = [:]
+    var expandedSubagents: Set<String> = []
     private(set) var chain: ChainDetail?
     private(set) var selectedNodeID: String?
     private(set) var selectedRoundID: String?
@@ -698,10 +699,11 @@ final class AppModel {
             return
         }
         isLoadingSession = reading == nil
+        let group = sessionGroups.values.joined().first { $0.sessions.contains { $0.id == id } }
         readingTask = Task {
             do {
                 let reading = try await Task.detached(priority: .userInitiated) {
-                    try ReadingSession.load(id: id, library: library)
+                    try ReadingSession.load(id: id, library: library, group: group)
                 }.value
                 guard !Task.isCancelled else { return }
                 isLoadingSession = false

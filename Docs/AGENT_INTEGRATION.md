@@ -120,13 +120,15 @@ micod 启动的 Agent 进程默认临时挂上 `micod mcp`，不写各 Agent 的
 | Agent | 来源 | 会话 ID | 工作目录 | 标题 | 父子关系 |
 |---|---|---|---|---|---|
 | Claude Code | `~/.claude/projects/<编码路径>/<id>.jsonl` | 文件名 | 文件中第一个非空 `cwd` | 最后一条 `custom-title` > 最后一条 `summary` > 首条用户消息首行（截断 80 字） | 子代理在 `<id>/subagents/agent-<agentId>.jsonl`，ID 记为 `<id>/<agentId>`，标题取同名 `.meta.json` 的 `description` |
-| Codex | `~/.codex/state_5.sqlite` 的 `threads` 表 + `rollout_path` 指向的 JSONL | `threads.id` | `threads.cwd` | `name` > `title` > `first_user_message` > 子代理的 `agent_path` 末段或 `agent_nickname` | `source` 为 JSON 时取 `subagent.thread_spawn.parent_thread_id`，否则取 `attached_thread_parent_id` |
+| Codex | `~/.codex/state_5.sqlite` 的 `threads` 表 + `rollout_path` 指向的 JSONL | `threads.id` | `threads.cwd` | `name` > `title` > `first_user_message` > 子代理的 `agent_path` 末段或 `agent_nickname` | 优先取 `source.subagent.thread_spawn.parent_thread_id`，缺失时取 `attached_thread_parent_id` |
 | OpenCode | `~/.local/share/opencode/opencode.db`：`session_v2`、`session_message`、`session_part` 三张表 | `session_v2.id` | `directory` | `title` | `parent_id` |
 | Antigravity | `~/.gemini/antigravity/conversation_summaries.db`（桌面应用和 IDE）和 `~/.gemini/antigravity-cli/conversation_summaries.db`（`agy` 命令行），都是 `conversation_summaries` 表 | `conversation_id` | `workspace_uris`（JSON 数组的 `file://` URI）的第一个 | `title`，为空取 `preview` 首行 | `parent_conversation_id`（空串表示无） |
 
 - 会话在 micod 中的 ID 为 `<agent>:<原生 ID>`，agent 取登记表的 id（Antigravity 为 `agy`）。
 - micod 派出的子会话（task 表中的 `child_session_id`），首条消息以子 Agent 前置说明开头，标题改用链路中的节点标题（方案节点标题，没有方案时取任务说明的第一句），与调用树一致。
-- Claude Code 和 Codex 的桌面应用与命令行共用上述存储，不需要单独处理。
+- 原生归档与 micod 的移除记录分开保存。Claude 桌面端只读 `~/Library/Application Support/Claude/claude-code-sessions/<账号>/<组织>/local_*.json`，`isArchived` 同时作用于 `cliSessionId` 和 `priorCliSessionIds`。不把 `spawnedFrom` 分叉当作子代理。纯 CLI 会话没有归档标记。
+- Codex 读取 `threads.archived`，OpenCode 以 `session_v2.time_archived` 非空为已归档。每次同步重新判断，正文未变也更新。Antigravity 两个库的 `status` 和二进制 `raw_summary` 未找到可确认的归档标记，暂不推断。
+- 从可见根会话递归纳入原生子代理。父会话缺失、被移除或归档时，整支子代理不可见。取消归档后仍尊重 micod 的移除记录。
 - Claude 被续接或分叉出的会话会复制子代理记录，agentId 会重复，所以子代理的原生 ID 带上父会话 ID。
 - 统一消息模型：`role`（user / assistant / tool）、`kind`（text / tool_call / tool_result / thinking）、`text`、`ts`。工具调用只保留名称和简短参数摘要（优先取 command、cmd、file_path、path、pattern、query、description，截断 200 字），工具结果截断到 4000 个字符，以免索引膨胀。
 - 用户消息去除独占一行的 `pasted_content` 包装标签，保留粘贴正文。
@@ -141,7 +143,7 @@ micod 启动的 Agent 进程默认临时挂上 `micod mcp`，不写各 Agent 的
 
 ## 5. 增量同步
 
-- 应用运行时用 FSEvents 监听：`~/.claude/projects`、`~/.codex/sessions`，以及 `state_5.sqlite`、`opencode.db`、两个 `conversation_summaries.db` 所在目录中这些库文件及其 `-wal` / `-shm` 的变化。事件做 2 秒防抖后增量处理。
+- 应用运行时用 FSEvents 监听：`~/.claude/projects`、Claude 桌面端的 `claude-code-sessions`、`~/.codex/sessions`，以及 `state_5.sqlite`、`opencode.db`、两个 `conversation_summaries.db` 所在目录中这些库文件及其 `-wal` / `-shm` 的变化。事件做 2 秒防抖后增量处理。
 - 增量判断：
   - JSONL 文件记录 `(路径, 修改时间, 大小)`，有变化就整文件重新解析，替换该会话的消息。不按字节偏移追加解析：标题、cwd 可能出现在文件任意位置，整文件重解析更简单，速度也足够。
   - Codex 每轮读取整张 `threads` 表（只有元数据，很快），rollout 文件按上一条判断。

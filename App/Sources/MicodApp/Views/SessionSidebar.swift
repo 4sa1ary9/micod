@@ -18,7 +18,18 @@ struct SessionSidebar: View {
 
     @State private var workspaceOrder = UserDefaults.standard.stringArray(forKey: "sidebarWorkspaceOrder") ?? []
     @State private var workspaceFrames: [String: CGRect] = [:]
-    @GestureState private var drag: (workspace: Workspace, point: CGPoint)?
+    private struct Folder: Codable, Equatable, Identifiable {
+        var id = UUID().uuidString
+        var name: String
+        var members: Set<String> = []
+        var collapsed = false
+    }
+
+    @State private var folders = UserDefaults.standard.data(forKey: "sidebarWorkspaceFolders")
+        .flatMap { try? JSONDecoder().decode([Folder].self, from: $0) } ?? []
+    @State private var editingFolder: Folder?
+    @State private var folderName = ""
+    @GestureState private var drag: (id: String, name: String, point: CGPoint)?
 
     @State private var sessionFrames: [String: CGRect] = [:]
     @GestureState private var sessionDrag: (session: Session, point: CGPoint)?
@@ -51,19 +62,17 @@ struct SessionSidebar: View {
             .onDisappear { sessionFrames[id] = nil }
     }
 
-    private var orderedWorkspaces: [Workspace] {
+    private var orderedIDs: [String] {
+        let ids = folders.map(\.id) + model.workspaces.map(\.id)
         if !workspaceOrder.isEmpty {
             let positions = Dictionary(uniqueKeysWithValues: workspaceOrder.enumerated().map { ($1, $0) })
-            return model.workspaces.sorted {
-                positions[$0.id, default: .max] < positions[$1.id, default: .max]
-            }
+            return ids.sorted { positions[$0, default: .max] < positions[$1, default: .max] }
         }
-        return model.workspaces.sorted {
-            let lhs = model.sessionGroups[$0.id]?.first?.updatedAt ?? 0
-            let rhs = model.sessionGroups[$1.id]?.first?.updatedAt ?? 0
-            if lhs != rhs { return lhs > rhs }
-            return $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt
-        }
+        var activity = Dictionary(uniqueKeysWithValues: model.workspaces.map {
+            ($0.id, model.sessionGroups[$0.id]?.first?.updatedAt ?? 0)
+        })
+        for folder in folders { activity[folder.id] = folder.members.compactMap { activity[$0] }.max() ?? 0 }
+        return ids.sorted { activity[$0, default: 0] > activity[$1, default: 0] }
     }
 
     private func saveOrder(_ ids: [String]) {
@@ -71,26 +80,116 @@ struct SessionSidebar: View {
         UserDefaults.standard.set(ids, forKey: "sidebarWorkspaceOrder")
     }
 
-    private func insertion(at point: CGPoint, in workspaces: [Workspace]) -> Int? {
-        for (index, workspace) in workspaces.enumerated() {
-            if let frame = workspaceFrames[workspace.id], frame.contains(point) {
-                return point.y < frame.midY ? index : index + 1
-            }
-        }
-        return workspaceFrames["unassigned"]?.contains(point) == true ? workspaces.count : nil
+    private func parent(of id: String) -> String? {
+        folders.first { $0.members.contains(id) }?.id
     }
 
-    private func reorder(_ workspace: Workspace) -> some Gesture {
+    private struct Drop {
+        let id: String
+        let inside: Bool
+        let after: Bool
+    }
+
+    private func insertion(_ source: String, at point: CGPoint) -> Drop? {
+        guard let (id, frame) = workspaceFrames.first(where: { $0.value.contains(point) }), source != id else { return nil }
+        let movingFolder = folders.contains { $0.id == source }
+        if movingFolder && parent(of: id) != nil { return nil }
+        let inside = !movingFolder && folders.contains { $0.id == id } && abs(point.y - frame.midY) < 10
+        return Drop(id: id, inside: inside, after: id != "unassigned" && point.y > frame.midY)
+    }
+
+    private func reorder(_ id: String, name: String) -> some Gesture {
         DragGesture(minimumDistance: 5, coordinateSpace: .named("workspaceList"))
-            .updating($drag) { value, drag, _ in drag = (workspace, value.location) }
+            .updating($drag) { value, drag, _ in drag = (id, name, value.location) }
             .onEnded { value in
-                let workspaces = orderedWorkspaces
-                var ids = workspaces.map(\.id)
-                guard let to = insertion(at: value.location, in: workspaces),
-                      let from = ids.firstIndex(of: workspace.id), to != from, to != from + 1 else { return }
-                ids.move(fromOffsets: IndexSet(integer: from), toOffset: to)
+                guard let drop = insertion(id, at: value.location) else { return }
+                let destination = drop.inside ? drop.id : parent(of: drop.id)
+                var ids = orderedIDs.filter { $0 != id }
+                let index = ids.firstIndex(of: drop.id) ?? ids.count
+                ids.insert(id, at: drop.inside ? ids.count : index + (drop.after ? 1 : 0))
+                for i in folders.indices {
+                    folders[i].members.remove(id)
+                    if folders[i].id == destination {
+                        folders[i].members.insert(id)
+                        folders[i].collapsed = false
+                    }
+                }
                 saveOrder(ids)
             }
+    }
+
+    private func trackRow(_ id: String) -> some View {
+        Color.clear
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("workspaceList")) } action: {
+                workspaceFrames[id] = $0
+            }
+            .onDisappear { workspaceFrames[id] = nil }
+    }
+
+    private func folderRow(_ folder: Folder, inside: Bool) -> some View {
+        Button {
+            if let i = folders.firstIndex(where: { $0.id == folder.id }) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { folders[i].collapsed.toggle() }
+            }
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: folder.collapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 10, weight: .semibold)).frame(width: 10)
+                Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.secondary)
+                Text(folder.name).fontWeight(.semibold).lineLimit(1)
+                Spacer()
+                Text("\(folder.members.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8).frame(height: 34).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(folder.collapsed ? "已折叠" : "已展开")
+        .highPriorityGesture(reorder(folder.id, name: folder.name))
+        .opacity(drag?.id == folder.id ? 0.4 : 1)
+        .background(trackRow(folder.id))
+        .background(inside ? Color.accentColor.opacity(0.16) : Color.primary.opacity(hoveredWorkspace == folder.id ? 0.06 : 0),
+                    in: .rect(cornerRadius: 8))
+        .onHover { hoveredWorkspace = $0 ? folder.id : nil }
+        .contextMenu {
+            Button("重命名…", systemImage: "pencil") {
+                folderName = folder.name
+                editingFolder = folder
+            }
+            Button("删除文件夹", systemImage: "trash", role: .destructive) {
+                let ids = orderedIDs
+                let members = ids.filter(folder.members.contains)
+                let order = ids.filter { !folder.members.contains($0) }.flatMap { $0 == folder.id ? members : [$0] }
+                folders.removeAll { $0.id == folder.id }
+                if !workspaceOrder.isEmpty { saveOrder(order) }
+            }
+        }
+    }
+
+    private func workspaceList(now: Date) -> some View {
+        let ids = orderedIDs
+        let drop = drag.flatMap { insertion($0.id, at: $0.point) }
+        let workspaces = Dictionary(uniqueKeysWithValues: model.workspaces.map { ($0.id, $0) })
+        return ForEach(ids.filter { parent(of: $0) == nil } + ["unassigned"], id: \.self) { id in
+            VStack(spacing: 0) {
+                if let folder = folders.first(where: { $0.id == id }) {
+                    folderRow(folder, inside: drop?.id == id && drop?.inside == true)
+                    if !folder.collapsed {
+                        ForEach(ids.filter(folder.members.contains), id: \.self) { member in
+                            project(workspaces[member], now: now)
+                                .overlay(alignment: drop?.after == true ? .bottom : .top) {
+                                    if drop?.id == member { insertionLine }
+                                }
+                                .padding(.leading, 17)
+                        }
+                    }
+                } else {
+                    project(workspaces[id], now: now)
+                }
+            }
+            .overlay(alignment: drop?.after == true ? .bottom : .top) {
+                if drop?.id == id && drop?.inside == false { insertionLine }
+            }
+        }
     }
 
     var body: some View {
@@ -127,20 +226,19 @@ struct SessionSidebar: View {
                                         .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
                                         .frame(width: 28, height: 28).help("恢复按活动排序")
                                 }
+                                Button("新建文件夹", systemImage: "square.stack.3d.up") {
+                                    folderName = ""
+                                    editingFolder = Folder(name: "")
+                                }
+                                .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+                                .frame(width: 28, height: 28).help("新建文件夹")
                                 Button("新建工作区", systemImage: "folder.badge.plus", action: newWorkspace)
                                     .disabled(model.isEditingWorkspaces)
                                     .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
                                     .frame(width: 28, height: 28).help("新建工作区")
                             }
                             .padding(.top, pins.isEmpty ? 0 : 10)
-                            let workspaces = orderedWorkspaces
-                            let position = drag.flatMap { insertion(at: $0.point, in: workspaces) }
-                            ForEach(Array(workspaces.enumerated()), id: \.element.id) { index, workspace in
-                                project(workspace, now: context.date)
-                                    .overlay(alignment: .top) { if position == index { insertionLine } }
-                            }
-                            project(nil, now: context.date)
-                                .overlay(alignment: .top) { if position == workspaces.count { insertionLine } }
+                            workspaceList(now: context.date)
                             if model.workspaces.isEmpty {
                                 SidebarButton { model.showSuggestions = true } label: {
                                     Label("从常用目录添加…", systemImage: "folder.badge.plus")
@@ -177,7 +275,7 @@ struct SessionSidebar: View {
                             .offset(x: 8, y: drag.point.y - 48)
                             .allowsHitTesting(false)
                         } else if let drag {
-                            Label(drag.workspace.name, systemImage: "folder.fill")
+                            Label(drag.name, systemImage: folders.contains { $0.id == drag.id } ? "square.stack.3d.up.fill" : "folder.fill")
                                 .lineLimit(1).padding(.horizontal, 10).padding(.vertical, 6)
                                 .background(.regularMaterial, in: .rect(cornerRadius: 9))
                                 .shadow(color: .black.opacity(0.16), radius: 5, y: 2)
@@ -190,6 +288,26 @@ struct SessionSidebar: View {
                 }
             }
             footer
+        }
+        .alert(editingFolder?.name.isEmpty == true ? "新建文件夹" : "重命名文件夹", isPresented: Binding(
+            get: { editingFolder != nil }, set: { if !$0 { editingFolder = nil } }
+        ), presenting: editingFolder) { folder in
+            TextField("文件夹名称", text: $folderName)
+            Button("取消", role: .cancel) {}
+            let name = folderName.trimmingCharacters(in: .whitespacesAndNewlines)
+            Button("保存") {
+                if let index = folders.firstIndex(where: { $0.id == folder.id }) {
+                    folders[index].name = name
+                } else {
+                    let order = [folder.id] + orderedIDs
+                    folders.append(Folder(id: folder.id, name: name))
+                    saveOrder(order)
+                }
+            }
+            .disabled(name.isEmpty).keyboardShortcut(.defaultAction)
+        }
+        .onChange(of: folders) {
+            UserDefaults.standard.set(folders.isEmpty ? nil : try? JSONEncoder().encode(folders), forKey: "sidebarWorkspaceFolders")
         }
         .alert("删除工作区？", isPresented: Binding(
             get: { deletingWorkspace != nil }, set: { if !$0 { deletingWorkspace = nil } }
@@ -209,7 +327,9 @@ struct SessionSidebar: View {
             Text("“\(workspace.name)”中的会话会移到“未归类”，匹配其他工作区的会话会重新归类。不会删除会话或文件。")
         }
         .onChange(of: model.workspaces.map(\.id)) { _, _ in
-            if !workspaceOrder.isEmpty { saveOrder(orderedWorkspaces.map(\.id)) }
+            let ids = Set(model.workspaces.map(\.id))
+            for i in folders.indices { folders[i].members.formIntersection(ids) }
+            if !workspaceOrder.isEmpty { saveOrder(orderedIDs) }
         }
         .onChange(of: model.searchFocusRequest) { _, _ in
             showingSearch = true
@@ -374,8 +494,8 @@ struct SessionSidebar: View {
                 .accessibilityValue(expanded ? "已展开" : "已折叠")
                 .help(expanded ? "收起 \(name)" : "展开 \(name)")
                 if let workspace {
-                    toggle.highPriorityGesture(reorder(workspace))
-                        .opacity(drag?.workspace.id == id ? 0.4 : 1)
+                    toggle.highPriorityGesture(reorder(workspace.id, name: workspace.name))
+                        .opacity(drag?.id == id ? 0.4 : 1)
                 } else {
                     toggle
                 }
@@ -400,6 +520,7 @@ struct SessionSidebar: View {
                 if inside { hoveredWorkspace = key }
                 else if hovered { hoveredWorkspace = nil }
             }
+            .background(trackRow(key))
             .contextMenu { if let workspace { workspaceActions(workspace) } }
             if expanded {
                 ForEach(groups.prefix(limit)) { group in
@@ -423,9 +544,6 @@ struct SessionSidebar: View {
             }
         }
         .padding(.bottom, expanded && !groups.isEmpty ? 7 : 0)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("workspaceList")) } action: {
-            workspaceFrames[key] = $0
-        }
     }
 
     @ViewBuilder

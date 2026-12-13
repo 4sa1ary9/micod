@@ -5,6 +5,7 @@ import SwiftUI
 struct Swimlane: View {
     let model: AppModel
     let chain: ChainDetail
+    let rows: [String: [SessionGroup.SubagentRow]]
     var compactHeight: CGFloat?
     private var compact: Bool { compactHeight != nil }
     @State private var zoom: CGFloat = 1
@@ -15,7 +16,10 @@ struct Swimlane: View {
     private let barHeight: CGFloat = 26
     private let rightPadding: CGFloat = 42
     private let unit: CGFloat = 4
-    private var origin: Date { chain.timelineStart }
+    private var origin: Date {
+        let start = rows.values.joined().map(\.session.startedAt).min()
+        return min(chain.timelineStart, start.map(Date.init(timeIntervalSince1970:)) ?? chain.timelineStart)
+    }
 
     private struct Span {
         let start: TimeInterval
@@ -43,6 +47,7 @@ struct Swimlane: View {
     }
 
     private struct Layout {
+        let children: [String: CGFloat]
         let lanes: [Lane]
         let bars: [Bar]
         let rootEnd: TimeInterval
@@ -66,12 +71,13 @@ struct Swimlane: View {
         let nativeWidth = labelWidth + layout.duration * unit + rightPadding
         return ChainCanvas(size: CGSize(width: nativeWidth, height: layout.height),
                            zoom: $zoom, fixedWidth: labelWidth + rightPadding,
-                           chainNeedsFit: chain.nodes.contains { $0.linkedSession != nil }, compactHeight: compactHeight) { scale in
+                           chainNeedsFit: !rows.isEmpty || chain.nodes.contains { $0.linkedSession != nil }, compactHeight: compactHeight) { scale in
             plot(layout, pointsPerSecond: unit * scale)
         }
     }
 
     private func layout(now: TimeInterval?) -> Layout {
+        let origin = self.origin
         func span(_ task: TaskRecord) -> Span {
             let start = (task.startedAt ?? task.createdAt).timeIntervalSince(origin)
             let end = task.endedAt?.timeIntervalSince(origin) ?? (task.status == .running ? now : nil) ?? start
@@ -83,7 +89,14 @@ struct Swimlane: View {
         let groups = Dictionary(grouping: chain.nodes, by: \.agent)
         var lanes: [Lane] = []
         var bars: [Bar] = []
+        var children: [String: CGFloat] = [:]
+        func reserveChildren(_ id: String?, at y: CGFloat) -> CGFloat {
+            guard let id, let items = rows[id] else { return 0 }
+            children[id] = y
+            return SubagentList.height(items)
+        }
         var top = rulerHeight + rowHeight
+        top += reserveChildren(chain.sessionID(for: nil), at: top)
         for agent in order {
             let nodes = (groups[agent] ?? []).map { node -> (ChainNode, [(TaskRecord?, Span)]) in
                 if let session = node.linkedSession {
@@ -93,24 +106,28 @@ struct Swimlane: View {
                 }
                 return (node, node.rounds.map { ($0, span($0)) }.sorted { $0.1.start < $1.1.start })
             }.sorted { $0.1[0].1.start < $1.1[0].1.start }
+            let hasChildren = nodes.contains { rows[$0.0.sessionID ?? ""] != nil }
             var occupied: [[Span]] = []
+            var extra: CGFloat = 0
             for (node, rounds) in nodes {
                 let spans = rounds.map { $0.1 }
-                let row = occupied.firstIndex { existing in
+                let row = hasChildren ? occupied.count : occupied.firstIndex { existing in
                     !spans.contains { next in existing.contains { $0.overlaps(next) } }
                 } ?? occupied.count
                 if row == occupied.count { occupied.append([]) }
                 occupied[row].append(contentsOf: spans)
-                let y = top + (CGFloat(row) + 0.5) * rowHeight
+                let y = top + extra + (CGFloat(row) + 0.5) * rowHeight
+                extra += reserveChildren(node.sessionID, at: y + rowHeight / 2)
                 bars += rounds.map { Bar(node: node, task: $0.0, span: $0.1, y: y) }
             }
-            let height = CGFloat(max(1, occupied.count)) * rowHeight
+            let height = CGFloat(max(1, occupied.count)) * rowHeight + extra
             lanes.append(Lane(agent: agent, top: top, height: height))
             top += height
         }
-        let rootEnd = max(chain.summary.createdAt.timeIntervalSince(origin), now ?? 0, bars.map(\.span.end).max() ?? 0)
+        let lastChild = rows.values.joined().map(\.session.updatedAt).max().map { $0 - origin.timeIntervalSince1970 }
+        let rootEnd = max(chain.summary.createdAt.timeIntervalSince(origin), now ?? 0, bars.map(\.span.end).max() ?? 0, lastChild ?? 0)
         let duration = max(1, rootEnd)
-        return Layout(lanes: lanes, bars: bars, rootEnd: rootEnd, duration: duration, now: now, height: top + 8)
+        return Layout(children: children, lanes: lanes, bars: bars, rootEnd: rootEnd, duration: duration, now: now, height: top + 8)
     }
 
     private func plot(_ layout: Layout, pointsPerSecond: CGFloat) -> some View {
@@ -193,6 +210,13 @@ struct Swimlane: View {
                 .contextMenu { SessionActions(model: model, sessionID: chain.sessionID(for: nil)) }
                 .position(x: x(0) + rootWidth / 2, y: rootY)
 
+            ForEach(layout.children.keys.sorted(), id: \.self) { id in
+                if let items = rows[id], let top = layout.children[id] {
+                    SubagentList(model: model, rows: items, width: plotWidth,
+                                 timeline: (origin.timeIntervalSince1970, pointsPerSecond, labelWidth))
+                        .position(x: plotWidth / 2, y: top + SubagentList.height(items) / 2)
+                }
+            }
             ForEach(layout.bars) { item in
                 let width = max(20, (item.span.end - item.span.start) * pointsPerSecond)
                 let deviation = chain.deviationDescription(for: item.node, model: model)

@@ -7,7 +7,7 @@ public final class SessionWatcher {
 
     public init(sources: SessionSources = SessionSources(), onChange: @escaping @Sendable () -> Void) throws {
         let files = FileManager.default
-        let folders = [sources.claudeProjects, sources.codexSessions].map(\.path)
+        let folders = [sources.claudeProjects, sources.claudeDesktop, sources.codexSessions].map(\.path)
             .filter { files.fileExists(atPath: $0) }
         let databases = [sources.codexState, sources.openCode, sources.antigravityDesktop, sources.antigravityCLI]
             .filter { files.fileExists(atPath: $0.path) }

@@ -9,14 +9,13 @@ struct ReadingSession: Sendable {
     let chain: ChainDetail?
     let turns: [TranscriptTurn]
 
-    static func load(id: String, library: SessionLibrary) throws -> Self? {
+    static func load(id: String, library: SessionLibrary, group: SessionGroup? = nil) throws -> Self? {
         guard let session = try library.session(id: id) else { return nil }
         let parent = try session.parentSessionID.flatMap { try library.session(id: $0) }
         let children = try library.childSessions(of: id)
         let messages = try library.messages(sessionID: id)
-        let chain = try library.sessionChains(sessionIDs: [id])[id]
         return Self(session: session, parent: parent, children: children,
-                    chain: try chain.flatMap { try library.chainDetail(id: $0.chainID) }, turns: TranscriptTurn.group(messages))
+                    chain: try group.flatMap { try library.sessionChart(for: $0) }, turns: TranscriptTurn.group(messages))
     }
 }
 

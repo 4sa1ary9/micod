@@ -55,11 +55,13 @@ struct ChainView: View {
 
     @ViewBuilder
     private var chart: some View {
+        let group = model.sessionGroups.values.joined().first { $0.id == chain.summary.id }
+        let rows = group?.subagentRows(expanded: model.expandedSubagents) ?? [:]
         switch presentation.wrappedValue {
         case .tree:
-            CallTree(model: model, chain: chain, compactHeight: compactHeight)
+            CallTree(model: model, chain: chain, rows: rows, compactHeight: compactHeight)
         case .timeline:
-            Swimlane(model: model, chain: chain, compactHeight: compactHeight)
+            Swimlane(model: model, chain: chain, rows: rows, compactHeight: compactHeight)
         }
     }
 
@@ -188,14 +190,91 @@ extension Path {
     }
 }
 
+struct SubagentList: View {
+    let model: AppModel
+    let rows: [SessionGroup.SubagentRow]
+    let width: CGFloat
+    var timeline: (origin: TimeInterval, scale: CGFloat, labelWidth: CGFloat)?
+    private static let rowHeight: CGFloat = 30
+
+    static func height(_ rows: [SessionGroup.SubagentRow]) -> CGFloat {
+        CGFloat(rows.count) * rowHeight
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(rows) { row in
+                let expanded = model.expandedSubagents.contains(row.id)
+                let selected = row.depth > 0 && model.sessionID == row.id && !model.showingChain
+                HStack(spacing: 3) {
+                    if row.childCount > 0 {
+                        Button {
+                            if expanded { model.expandedSubagents.remove(row.id) }
+                            else { model.expandedSubagents.insert(row.id) }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 9, weight: .semibold)).frame(width: 12)
+                                Text(row.depth == 0 ? "\(row.childCount) 个子代理" : "\(row.childCount)")
+                            }
+                            .frame(height: 26).contentShape(Rectangle())
+                        }
+                        .help(expanded ? "收起子代理" : "展开 \(row.childCount) 个子代理")
+                    }
+                    if row.depth > 0 {
+                        Button { model.openSession(row.id) } label: {
+                            Text(row.session.title).lineLimit(1).truncationMode(.tail)
+                                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .help(row.session.title)
+                        .contextMenu { SessionActions(model: model, sessionID: row.id) }
+                    }
+                }
+                .font(.caption).buttonStyle(.plain)
+                .foregroundStyle(selected ? Color.accentColor : .secondary)
+                .padding(.horizontal, 4)
+                .padding(.leading, min(CGFloat(row.depth), 5) * 9)
+                .frame(width: row.depth == 0 ? width : (timeline?.labelWidth ?? width), height: Self.rowHeight, alignment: .leading)
+                .frame(width: width, alignment: .leading)
+                .overlay(alignment: .leading) {
+                    if let timeline, row.depth > 0 {
+                        let start = (row.session.startedAt - timeline.origin) * timeline.scale
+                        let length = (row.session.updatedAt - row.session.startedAt) * timeline.scale
+                        Capsule().fill(Color.accentColor.opacity(selected ? 0.95 : 0.55))
+                            .frame(width: max(6, length), height: 8)
+                            .padding(.vertical, 8).contentShape(Rectangle())
+                            .onTapGesture { model.openSession(row.id) }
+                            .help(row.session.title)
+                            .offset(x: timeline.labelWidth + start)
+                    }
+                }
+                .background {
+                    if row.depth > 0 {
+                        Path { path in
+                            let x = min(CGFloat(row.depth), 5) * 9 - 5
+                            path.move(to: CGPoint(x: x, y: 0))
+                            path.addLine(to: CGPoint(x: x, y: Self.rowHeight / 2))
+                            path.addLine(to: CGPoint(x: x + 6, y: Self.rowHeight / 2))
+                        }.stroke(.secondary.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                    }
+                }
+                .background(Color.accentColor.opacity(selected ? 0.11 : 0), in: .rect(cornerRadius: 7))
+            }
+        }
+        .frame(width: width, height: Self.height(rows), alignment: .topLeading)
+    }
+}
+
 private struct CallTree: View {
     let model: AppModel
     let chain: ChainDetail
+    let rows: [String: [SessionGroup.SubagentRow]]
     var compactHeight: CGFloat?
     private var compact: Bool { compactHeight != nil }
     @State private var zoom: CGFloat = 1
 
-    private var nodeWidth: CGFloat { compact ? 126 : 200 }
+    private var nodeWidth: CGFloat { chain.nativeOnly ? 208 : (compact ? 126 : 200) }
     private var nodeHeight: CGFloat { compact ? 66 : 78 }
     private var columnWidth: CGFloat { compact ? 146 : 255 }
     private var rowHeight: CGFloat { compact ? 76 : 94 }
@@ -219,11 +298,14 @@ private struct CallTree: View {
     }
 
     private var layout: Layout {
+        var extra: CGFloat = 0
         func center(column: Int, row: Int) -> CGPoint {
             CGPoint(x: margin + CGFloat(column) * columnWidth + nodeWidth / 2,
-                    y: margin + CGFloat(row) * rowHeight + nodeHeight / 2)
+                    y: margin + CGFloat(row) * rowHeight + nodeHeight / 2 + extra)
         }
 
+        let root = center(column: 0, row: 0)
+        extra += subagentHeight(nil)
         var columns: [String: Int] = [:]
         var nodes: [String: CGPoint] = [:]
         var lastColumn = chain.placeholders.isEmpty ? 0 : 1
@@ -231,14 +313,19 @@ private struct CallTree: View {
             let column = (node.parentID.flatMap { columns[$0] } ?? 0) + 1
             columns[node.id] = column
             nodes[node.id] = center(column: column, row: index + 1)
+            extra += subagentHeight(node.id)
             lastColumn = max(lastColumn, column)
         }
         let placeholders = Dictionary(uniqueKeysWithValues: chain.placeholders.enumerated().map {
             ($1.key, center(column: 1, row: chain.nodes.count + $0 + 1))
         })
-        return Layout(root: center(column: 0, row: 0), nodes: nodes, placeholders: placeholders,
+        return Layout(root: root, nodes: nodes, placeholders: placeholders,
                       size: CGSize(width: margin * 2 + CGFloat(lastColumn) * columnWidth + nodeWidth,
-                                   height: margin * 2 + CGFloat(nodes.count + placeholders.count) * rowHeight + nodeHeight))
+                                   height: margin * 2 + CGFloat(nodes.count + placeholders.count) * rowHeight + nodeHeight + extra))
+    }
+
+    private func subagentHeight(_ id: String?) -> CGFloat {
+        SubagentList.height(rows[chain.sessionID(for: id) ?? ""] ?? [])
     }
 
     private func canvas(_ layout: Layout) -> some View {
@@ -336,6 +423,12 @@ private struct CallTree: View {
         .disabled(compact && session == nil)
         .help(hints)
         .contextMenu { SessionActions(model: model, sessionID: session) }
+        .overlay(alignment: .top) {
+            if let session, let children = rows[session] {
+                SubagentList(model: model, rows: children, width: nodeWidth)
+                    .offset(y: nodeHeight)
+            }
+        }
     }
 
     private func placeholder(_ node: PlanNode) -> some View {
@@ -424,7 +517,7 @@ extension ChainDetail {
     }
 
     var rootStatus: StatusGlyph.Status {
-        summary.status == .idle && !nodes.isEmpty ? .linked : .chain(summary.status)
+        nativeOnly ? .native : (summary.status == .idle && !nodes.isEmpty ? .linked : .chain(summary.status))
     }
 
     func sessionID(for nodeID: String?) -> String? {

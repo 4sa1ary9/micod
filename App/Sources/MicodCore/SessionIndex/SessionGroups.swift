@@ -14,6 +14,31 @@ public struct SessionGroup: Sendable, Equatable, Identifiable {
         public var sessions: [Session] { [session] + children.flatMap(\.sessions) }
     }
 
+    public struct SubagentRow: Identifiable, Sendable {
+        public var id: String { session.id }
+        public let session: Session
+        public let depth: Int
+        public let childCount: Int
+    }
+
+    /// 每个图表节点独立展开。首行是父节点的子代理计数。
+    public func subagentRows(expanded: Set<String>) -> [String: [SubagentRow]] {
+        func rows(_ node: Node, depth: Int) -> [SubagentRow] {
+            var result = [SubagentRow(session: node.session, depth: depth, childCount: node.children.count)]
+            if expanded.contains(node.id) {
+                for child in node.children.sorted(by: { $0.session.startedAt < $1.session.startedAt }) {
+                    result += rows(child, depth: depth + 1)
+                }
+            }
+            return result
+        }
+        var result: [String: [SubagentRow]] = [:]
+        for node in [root] + delegated.compactMap(\.node) where !node.children.isEmpty {
+            result[node.id] = rows(node, depth: 0)
+        }
+        return result
+    }
+
     public struct Delegated: Sendable, Equatable, Identifiable {
         public let id: String
         public let agent: String
@@ -42,7 +67,6 @@ extension SessionLibrary {
             let sessions = try Row.fetchAll(db, sql: "SELECT * FROM visible_session ORDER BY updated_at DESC, id")
                 .map(Session.init)
             let byID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
-            let hidden = try Set(String.fetchAll(db, sql: "SELECT session_id FROM hidden_session"))
             var roots: [String: Row] = [:]
             var chains: [String: [ChainNode]] = [:]
             var members = Set<String>()
@@ -57,31 +81,21 @@ extension SessionLibrary {
                 members.formUnion(nodes.compactMap(\.sessionID))
             }
 
-            var parents: [String: String] = [:]
             var children: [String: [Session]] = [:]
             for session in sessions where !members.contains(session.id) && roots[session.id] == nil {
-                guard let parent = session.parentSessionID, byID[parent] != nil else { continue }
-                var ancestor: String? = parent
-                while let id = ancestor, id != session.id { ancestor = parents[id] }
-                guard ancestor == nil else { continue }
-                parents[session.id] = parent
-                children[parent, default: []].append(session)
+                if let parent = session.parentSessionID { children[parent, default: []].append(session) }
             }
             func node(_ session: Session) -> SessionGroup.Node {
                 .init(session: session, children: children[session.id, default: []].map(node))
             }
             var groups: [SessionGroup] = []
-            for session in sessions where parents[session.id] == nil && !members.contains(session.id) {
+            for session in sessions where (session.parentSessionID == nil || roots[session.id] != nil) && !members.contains(session.id) {
                 let root = node(session)
                 let chain = roots[session.id]
                 let tasks = Dictionary(grouping: chains[session.id] ?? [], by: \.parentID)
                 var delegated: [SessionGroup.Delegated] = []
                 func appendTasks(parent: String?, depth: Int) {
                     for task in tasks[parent] ?? [] {
-                        if let id = task.sessionID, hidden.contains(id) {
-                            appendTasks(parent: task.id, depth: depth)
-                            continue
-                        }
                         let child = task.sessionID.flatMap { byID[$0] }.map(node)
                         let time = task.rounds.last.map { ($0.endedAt ?? $0.startedAt ?? $0.createdAt).timeIntervalSince1970 } ?? 0
                         delegated.append(.init(id: task.id, agent: task.agent, title: child?.session.title ?? task.title,
