@@ -138,7 +138,8 @@ public struct SessionLibrary: Sendable {
             try Row.fetchAll(db, sql: "SELECT * FROM message WHERE session_id = ? ORDER BY seq",
                              arguments: [sessionID]).map {
                 SessionMessage(sessionID: sessionID, seq: $0["seq"], role: $0["role"],
-                               kind: $0["kind"], text: $0["text"], ts: $0["ts"])
+                               kind: $0["kind"], text: $0["text"], ts: $0["ts"],
+                               forkAfterID: $0["fork_after_id"], checkpointID: $0["checkpoint_id"])
             }
         }
     }

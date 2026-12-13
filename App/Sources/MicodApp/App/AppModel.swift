@@ -134,6 +134,7 @@ final class AppModel {
     }
 
     func resumeBlocked(_ session: Session) -> String? {
+        if drafts[session.id]?.restoring == true { return "Claude 正在恢复文件…" }
         if delegated(session) { return "委派任务正在使用此会话" }
         if drafts[session.id]?.running != nil { return "本轮正在运行" }
         if session.agent == "claude", session.parentSessionID != nil { return "Claude 子代理不支持单独续接" }
@@ -263,6 +264,8 @@ final class AppModel {
     func bindSession(_ session: Session, nativeID: String) {
         guard let draft = drafts.removeValue(forKey: session.id) else { return }
         let bound = Session.pending(agent: session.agent, cwd: session.cwd, nativeID: nativeID)
+        drafts[session.id] = draft.previous
+        draft.didBindSession()
         drafts[bound.id] = draft
         guard !showingChain, reading?.session.id == session.id else { return }
         openSession(bound.id)
@@ -440,7 +443,7 @@ final class AppModel {
               agent.deletionUnavailable(session) == nil else { return false }
         return !sessionGroups.values.joined().flatMap(\.sessions).contains { item in
             (item.id == session.id || agent.deleteChildren == true && item.parentSessionID == session.id)
-                && (delegated(item) || drafts[item.id]?.running != nil || terminals[item.id]?.isRunning == true)
+                && (delegated(item) || drafts[item.id]?.restoring == true || drafts[item.id]?.running != nil || terminals[item.id]?.isRunning == true)
         }
     }
 

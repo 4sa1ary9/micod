@@ -194,7 +194,21 @@ private func fakeAgent(in home: TestHome, missing: Bool = false) throws -> [Stri
         capture="$MICOD_HOME/${MICOD_TASK_ID:-direct}"
         printf '%s\n' "$@" > "$capture.args"
         printf '%s\n' "${MICOD_CHAIN_ID:-}" "${MICOD_TASK_ID:-}" "${MICOD_DEPTH:-}" "${MICOD_AGENT:-}" > "$capture.context"
+        if [ "$1" = app-server ]; then
+          read -r init
+          echo '{"id":1,"result":{}}'
+          read -r ready
+          read -r fork
+          printf '%s\n' "$init" "$ready" "$fork" > "$capture.stdin"
+          echo '{"method":"thread/started","params":{}}'
+          echo '{"id":2,"result":{"thread":{"id":"branch-id"}}}'
+          exit
+        fi
         /bin/cat > "$capture.stdin"
+        if [ "$1" = -p ]; then
+          /bin/cat "$MICOD_TEST_FIXTURES/claude-tool.jsonl"
+          exit
+        fi
         case "${MICOD_TEST_SCENARIO:-}" in
           suggestion)
             /bin/cat "$MICOD_TEST_FIXTURES/opencode-suggestion.jsonl"
@@ -237,6 +251,47 @@ private func fakeAgent(in home: TestHome, missing: Bool = false) throws -> [Stri
 
 private func captured(in home: TestHome, _ id: String, _ suffix: String) throws -> String {
     try String(contentsOf: home.url.appending(path: "\(id).\(suffix)"), encoding: .utf8)
+}
+
+@Test func nativeHistoryActionsUseDistinctBoundaries() async throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let environment = try fakeAgent(in: home)
+    let registry = try AgentRegistry(home: home.url)
+    let claude = try registry.availableAgent("claude")
+    let original = Session.pending(agent: "claude", cwd: home.url.path, nativeID: "original")
+    let replyID = UUID().uuidString
+    let branch = try claude.forking(after: replyID)
+    var newID: String?
+    _ = try Runner.Turn().run(agent: branch, cwd: original.cwd, sessionID: original.nativeID, prompt: "修改后的问题",
+                              permission: .auto, attachMCP: false, environment: environment) { event in
+        if case .session(let id) = event { newID = id }
+    }
+    #expect(newID == "f3a8a1fd-d442-467f-ac98-a6d987d0d3b2")
+    #expect(try captured(in: home, "direct", "args").hasSuffix("--resume\noriginal\n--resume-session-at\n\(replyID)\n--fork-session\n"))
+    #expect(try captured(in: home, "direct", "stdin") == "修改后的问题")
+    #expect(!claude.resume.contains("--fork-session"))
+    let userID = UUID().uuidString
+    var message = SessionMessage(sessionID: original.id, seq: 1, role: .user, kind: .text, text: "原问题", ts: 0)
+    #expect(throws: MicodError.self) { try claude.rewindFiles(in: original, before: message, environment: environment) }
+    message.checkpointID = userID
+    _ = try claude.rewindFiles(in: original, before: message, environment: environment)
+    #expect(try captured(in: home, "direct", "args") == "-p\n--resume\noriginal\n--rewind-files\n\(userID)\n")
+    #expect(try captured(in: home, "direct", "stdin").isEmpty)
+
+    let codex = try registry.availableAgent("codex")
+    let thread = Session.pending(agent: "codex", cwd: home.url.path, nativeID: "source")
+    let fork = try await codex.forkCodex(thread, after: "completed-turn", process: Process(), environment: environment)
+    #expect(fork == "branch-id")
+    let requests = try captured(in: home, "direct", "stdin").split(separator: "\n").map { try historyObject(String($0)) }
+    #expect(requests.map { $0["method"] as? String } == ["initialize", "initialized", "thread/fork"])
+    let params = try #require(requests.last?["params"] as? HistoryJSON)
+    #expect(params["threadId"] as? String == "source")
+    #expect(params["lastTurnId"] as? String == "completed-turn")
+
+    let openCode = try registry.availableAgent("opencode")
+    #expect(try openCode.forking(after: nil).resume == openCode.resume + ["--fork"])
+    #expect(throws: MicodError.self) { try openCode.forking(after: "unsupported") }
 }
 
 @Test func directTurnStartsAndBindsNativeSession() throws {

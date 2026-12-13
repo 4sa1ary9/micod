@@ -127,7 +127,7 @@ session(id TEXT PRIMARY KEY,            -- "<agent>:<native_id>"
         parent_session_id, source_path, message_count, title_source) -- native | fallback | node | unknown
 session_file_position(session_id, path, modified_at, size, meta_modified_at, meta_size)  -- 增量位置
 session_index_status(agent, session_count, failure_count, synced_at, storage_error)
-message(session_id, seq, role, kind, text, ts)        -- kind: text | tool_call | tool_result | thinking
+message(session_id, seq, role, kind, text, ts, fork_after_id, checkpoint_id)  -- 分叉边界和文件检查点可空
 message_fts USING fts5(text, content='message', tokenize='trigram')
 title_override(type, id, title, source, PRIMARY KEY(type, id)) -- session | chain，manual | generated
 hidden_session(session_id TEXT PRIMARY KEY)  -- 仅在 micod 隐藏，重建索引时保留

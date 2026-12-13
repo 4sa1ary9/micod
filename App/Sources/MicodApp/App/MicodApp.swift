@@ -135,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
         let terminals = model.terminals.values.filter(\.isRunning)
-        let sends = model.drafts.values.compactMap(\.running)
+        let sends = model.drafts.values.filter { $0.running != nil }
         guard !terminals.isEmpty || !sends.isEmpty else {
             model.namingProcess?.stop()
             return .terminateNow

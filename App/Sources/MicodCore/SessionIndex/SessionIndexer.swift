@@ -187,10 +187,12 @@ struct AgentSessionSync {
             if let messages = update.messages {
                 try db.execute(sql: "DELETE FROM message WHERE session_id = ?", arguments: [session.id])
                 let insert = try db.makeStatement(sql: """
-                    INSERT INTO message (session_id, seq, role, kind, text, ts) VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO message (session_id, seq, role, kind, text, ts, fork_after_id, checkpoint_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """)
                 for message in messages {
-                    try insert.execute(arguments: [session.id, message.seq, message.role, message.kind, message.text, message.ts])
+                    try insert.execute(arguments: [session.id, message.seq, message.role, message.kind, message.text,
+                                                   message.ts, message.forkAfterID, message.checkpointID])
                 }
             }
             if old?.position != update.position {

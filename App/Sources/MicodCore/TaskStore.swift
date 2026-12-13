@@ -315,6 +315,15 @@ struct TaskStore: Sendable {
                 )
                 """)
         }
+        migrator.registerMigration("message-history-actions") { db in
+            try db.execute(sql: """
+                ALTER TABLE message ADD COLUMN fork_after_id TEXT;
+                ALTER TABLE message ADD COLUMN checkpoint_id TEXT;
+                DELETE FROM session_file_position WHERE session_id IN (
+                    SELECT id FROM session WHERE agent IN ('claude', 'codex')
+                )
+                """)
+        }
         return migrator
     }
 }

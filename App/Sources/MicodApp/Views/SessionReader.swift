@@ -207,7 +207,7 @@ struct SessionReader: View {
                                 if !reading.children.isEmpty { children }
                             }
                         }
-                        if reading.session.agent == "agy" {
+                        if reading.session.agent == "agy", turns.isEmpty {
                             Text("暂不支持读取 Antigravity 的会话正文")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
@@ -220,14 +220,27 @@ struct SessionReader: View {
                                     .id(Anchor.turn(turn.id))
                             }
                         }
+                        if let status = draft?.status {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text("\(model.agentName(session.agent)) · \(status)")
+                                Button("停止") { draft?.stop() }.buttonStyle(.link)
+                            }.font(.callout).foregroundStyle(.secondary)
+                        }
                         if let error = draft?.error {
-                            Text(error).foregroundStyle(.red).textSelection(.enabled)
+                            Label(error, systemImage: "exclamationmark.circle")
+                                .foregroundStyle(.red).textSelection(.enabled)
                         }
                         Color.clear.frame(height: 1).id("bottom")
                     }
                     .frame(width: width, alignment: .leading)
                     .padding(.vertical, 20)
                     .frame(maxWidth: .infinity)
+                }
+                .task(id: draft?.turn?.user?.ts) {
+                    guard draft?.turn != nil, target == nil || draft?.running != nil else { return }
+                    await Task.yield()
+                    proxy.scrollTo("bottom", anchor: .bottom)
                 }
                 .onChange(of: draft?.turn?.replies.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
                 .onChange(of: draft?.error) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
@@ -327,7 +340,7 @@ struct SessionReader: View {
             if let user = turn.user {
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
-                    UserMessageBubble(message: user, expandedUser: $expandedUser,
+                    UserMessageBubble(model: model, reading: reading, message: user, expandedUser: $expandedUser,
                                       highlighted: highlightedMessage == user.seq)
                         .frame(maxWidth: width * 0.8, alignment: .trailing)
                         .modifier(MessageAnchor(seq: user.seq, highlighted: $highlightedMessage, proxy: proxy))
@@ -491,34 +504,95 @@ struct SessionReader: View {
 }
 
 private struct UserMessageBubble: View {
+    let model: AppModel
+    let reading: ReadingSession
     let message: SessionMessage
     @Binding var expandedUser: Int?
     let highlighted: Bool
+    @State private var hovered = false
+    @State private var confirmingRestore = false
+
+    private var session: Session { reading.session }
+    private var draft: SessionDraft? { model.drafts[session.id] }
+    private var destination: SessionDraft.Destination {
+        if let anchor = message.forkAfterID { return .branch(anchor) }
+        if reading.turns.first?.user?.seq == message.seq { return .fresh }
+        return .append
+    }
 
     var body: some View {
-        Text(verbatim: message.text.trimmingCharacters(in: .newlines))
-            .font(.system(size: 14))
-            .lineSpacing(3)
-            .lineLimit(expandedUser == message.seq ? nil : 4)
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
-            .padding(.horizontal, 13).padding(.vertical, 7)
-            .background(.regularMaterial, in: .rect(cornerRadius: 14))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14)
-                    .strokeBorder(highlighted ? Color.accentColor.opacity(0.7) : .primary.opacity(0.08))
-                    .allowsHitTesting(false)
-            }
-            .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
-            .contentShape(Rectangle())
-            .simultaneousGesture(TapGesture().onEnded { expandedUser = message.seq })
-            .accessibilityAction { expandedUser = message.seq }
-            .background {
-                if expandedUser == message.seq {
-                    OutsideClick { expandedUser = nil }.allowsHitTesting(false)
+        VStack(alignment: .trailing, spacing: 2) {
+            Text(verbatim: message.text.trimmingCharacters(in: .newlines))
+                .font(.system(size: 14))
+                .lineSpacing(3)
+                .lineLimit(expandedUser == message.seq ? nil : 4)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .padding(.horizontal, 13).padding(.vertical, 7)
+                .background(Color.accentColor.opacity(0.1), in: .rect(cornerRadius: 14))
+                .overlay {
+                    if highlighted { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.accentColor) }
                 }
+                .contentShape(Rectangle())
+                .simultaneousGesture(TapGesture().onEnded { expandedUser = message.seq })
+                .accessibilityAction { expandedUser = message.seq }
+            HStack(spacing: 9) {
+                Text(messageTime(message.ts)).lineLimit(1)
+                actions
             }
-            .help(messageTime(message.ts))
+            .buttonStyle(.plain).labelStyle(.iconOnly)
+            .font(.caption).foregroundStyle(.secondary)
+            .frame(height: 22)
+            .opacity(hovered ? 1 : 0)
+            .allowsHitTesting(hovered)
+        }
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .contextMenu { actions }
+        .background {
+            if expandedUser == message.seq {
+                OutsideClick { expandedUser = nil }.allowsHitTesting(false)
+            }
+        }
+        .alert("恢复到这条消息之前的文件状态？", isPresented: $confirmingRestore) {
+            Button("取消", role: .cancel) {}
+            Button("恢复文件", role: .destructive) { draft?.rewind(message, in: session, app: model) }
+        } message: {
+            Text("Claude Code 将在 \(session.cwd) 恢复检查点跟踪的文件，可能覆盖后续修改或删除新建文件。Shell 命令造成的改动可能保留。对话历史不变。")
+        }
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        Button("复制", systemImage: "doc.on.doc") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(message.text, forType: .string)
+        }.help("复制消息")
+        if message.seq >= 0, draft != nil, model.resumeBlocked(session) == nil,
+           model.terminals[session.id]?.isRunning != true {
+            Button("编辑后重发", systemImage: "pencil") {
+                prepare(destination, text: message.text)
+            }.help("编辑后重发 · \(destination.description)")
+            if case .branch = destination {
+                Button("从这条消息前分叉", systemImage: "arrow.triangle.branch") {
+                    prepare(destination)
+                }.help("回到这条消息之前，在新分支继续。保留原会话，不恢复文件。")
+            } else if session.agent == "opencode", reading.turns.last?.user?.seq == message.seq {
+                Button("从完整会话分叉", systemImage: "arrow.triangle.branch") {
+                    prepare(.wholeCopy)
+                }.help("从 OpenCode 完整会话分叉，保留所有历史")
+            }
+            if message.checkpointID != nil {
+                Button("恢复文件…", systemImage: "arrow.uturn.backward") {
+                    confirmingRestore = true
+                }.help("用 Claude 检查点恢复到这条消息之前的文件状态…")
+            }
+        }
+    }
+
+    private func prepare(_ destination: SessionDraft.Destination, text: String = "") {
+        guard let draft else { return }
+        model.drafts[session.id] = SessionDraft(editing: draft, destination: destination, text: text)
     }
 }
 

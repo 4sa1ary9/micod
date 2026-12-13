@@ -41,7 +41,8 @@ struct SessionTranscript {
     let sessionID: String
     private(set) var messages: [SessionMessage] = []
 
-    mutating func append(_ role: SessionMessage.Role, _ kind: SessionMessage.Kind, _ text: String?, at ts: TimeInterval) {
+    mutating func append(_ role: SessionMessage.Role, _ kind: SessionMessage.Kind, _ text: String?, at ts: TimeInterval,
+                         forkAfterID: String? = nil, checkpointID: String? = nil) {
         guard var text = nonempty(text) else { return }
         if role == .user, text.contains("pasted_content") {
             // 仅去掉独占一行的粘贴标记，保留正文里对标记的引用。
@@ -53,7 +54,8 @@ struct SessionTranscript {
         let bounded = kind == .toolResult ? String(text.prefix(4_000)) : text
         let stored = bounded.replacingOccurrences(of: SessionSearchHit.highlightStart, with: "␁")
             .replacingOccurrences(of: SessionSearchHit.highlightEnd, with: "␂")
-        messages.append(SessionMessage(sessionID: sessionID, seq: messages.count, role: role, kind: kind, text: stored, ts: ts))
+        messages.append(SessionMessage(sessionID: sessionID, seq: messages.count, role: role, kind: kind,
+                                       text: stored, ts: ts, forkAfterID: forkAfterID, checkpointID: checkpointID))
     }
 
     mutating func toolCall(_ name: String?, input: Any?, at ts: TimeInterval) {

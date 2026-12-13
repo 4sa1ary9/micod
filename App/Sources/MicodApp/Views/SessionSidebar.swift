@@ -13,10 +13,8 @@ struct SessionSidebar: View {
     @State private var hoveredWorkspace: String?
     private let previewCount = 5
     @State private var workspaceExpansion = UserDefaults.standard.dictionary(forKey: "sidebarWorkspaceExpansion") as? [String: Bool] ?? [:]
-    @State private var expandedProjects: Set<String> = []
+    @State private var visibleCounts: [String: Int] = [:]
     @State private var chainExpansion = UserDefaults.standard.dictionary(forKey: "sidebarChainExpansion") as? [String: Bool] ?? [:]
-
-    private var selectedSessionID: String? { model.showingChain ? nil : model.sessionID }
 
     private var orderedWorkspaces: [Workspace] {
         model.workspaces.sorted {
@@ -248,12 +246,13 @@ struct SessionSidebar: View {
             (model.agent == nil || group.root.session.agent == model.agent)
                 && (group.chainID != nil || !model.pinnedSessionIDs.contains(group.root.id))
         }
-        let more = expandedProjects.contains(key)
+        let limit = visibleCounts[key] ?? previewCount
         let hovered = hoveredWorkspace == key
         return LazyVStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 Button {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                        visibleCounts[key] = nil
                         workspaceExpansion[key] = !expanded
                     }
                     UserDefaults.standard.set(workspaceExpansion, forKey: "sidebarWorkspaceExpansion")
@@ -292,7 +291,7 @@ struct SessionSidebar: View {
             }
             .contextMenu { if let workspace { workspaceActions(workspace) } }
             if expanded {
-                ForEach(groups.prefix(more ? groups.count : previewCount)) { group in
+                ForEach(groups.prefix(limit)) { group in
                     if let chainID = group.chainID {
                         card(group, chainID: chainID, now: now)
                             .padding(.leading, 23).padding(.vertical, 3)
@@ -300,11 +299,11 @@ struct SessionSidebar: View {
                         SidebarSessionRow(model: model, node: group.root, now: now)
                     }
                 }
-                if groups.count > previewCount {
+                if groups.count > limit {
                     SidebarButton {
-                        if more { expandedProjects.remove(key) } else { expandedProjects.insert(key) }
+                        visibleCounts[key] = limit + previewCount
                     } label: {
-                        Text(more ? "收起" : "显示更多")
+                        Text("显示更多")
                             .font(.system(size: 12)).foregroundStyle(.secondary)
                             .padding(.leading, 23).frame(height: 30)
                     }
@@ -312,11 +311,6 @@ struct SessionSidebar: View {
             }
         }
         .padding(.bottom, expanded && !groups.isEmpty ? 7 : 0)
-        .onChange(of: selectedSessionID, initial: true) { _, id in
-            if let id, groups.dropFirst(previewCount).contains(where: { $0.sessions.contains { $0.id == id } }) {
-                expandedProjects.insert(key)
-            }
-        }
     }
 
     @ViewBuilder

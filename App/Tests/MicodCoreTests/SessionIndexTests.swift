@@ -103,6 +103,16 @@ private struct FixtureIndex {
     #expect(messages.first?.text == "让 Codex 列出当前目录的文件\n")
     #expect(messages.filter { $0.role == .user }.map(\.text) == ["让 Codex 列出当前目录的文件\n", "再看看 src 目录里有什么"])
     #expect(messages.contains { $0.text == "Bash ls src" })
+    #expect(messages[7].forkAfterID == "066e7e6e-6b2c-4787-a855-0b3c7bf880aa")
+    #expect(messages[7].checkpointID == nil)
+    let file = try FileHandle(forWritingTo: URL(fileURLWithPath: main.sourcePath))
+    try file.seekToEnd()
+    try file.write(contentsOf: Data(#"{"type":"file-history-snapshot","messageId":"f0000000-0000-4000-8000-000000000004"}"#.utf8))
+    try file.close()
+    _ = try fixture.sync()
+    let indexed = try library.messages(sessionID: main.id)
+    #expect(indexed[7].checkpointID == "f0000000-0000-4000-8000-000000000004")
+    #expect(indexed[0].checkpointID == nil)
 }
 
 @Test func indexesCodexMetadataAndFiltersRollout() throws {
@@ -134,6 +144,8 @@ private struct FixtureIndex {
         "Run ls in the current directory and tell me the file names.\n", "统计一下 a.txt 的行数",
     ])
     #expect(messages.first?.ts == 1_797_007_380.286)
+    #expect(messages.first?.forkAfterID == nil)
+    #expect(messages[5].forkAfterID == "01a265fc-8164-7962-a21e-d82e69948076")
     #expect(messages.contains { $0.text == "exec_command wc -l a.txt" })
 }
 

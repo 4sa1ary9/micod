@@ -61,14 +61,19 @@ public struct SessionMessage: Sendable, Identifiable {
     public let kind: Kind
     public let text: String
     public let ts: TimeInterval
+    public let forkAfterID: String?
+    public internal(set) var checkpointID: String?
 
-    public init(sessionID: String, seq: Int, role: Role, kind: Kind, text: String, ts: TimeInterval) {
+    public init(sessionID: String, seq: Int, role: Role, kind: Kind, text: String, ts: TimeInterval,
+                forkAfterID: String? = nil, checkpointID: String? = nil) {
         self.sessionID = sessionID
         self.seq = seq
         self.role = role
         self.kind = kind
         self.text = text
         self.ts = ts
+        self.forkAfterID = forkAfterID
+        self.checkpointID = checkpointID
     }
 }
 

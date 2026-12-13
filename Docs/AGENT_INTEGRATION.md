@@ -46,6 +46,12 @@
 | OpenCode | `opencode run --standalone --format json`（必须加 `--standalone`，见下） | 加 `--session <id>`，会话 ID 不变 | `--auto` | `--auto` | 每行顶层的 `sessionID` |
 | Antigravity | `agy -p --output-format stream-json` | `--conversation <id>` | `--dangerously-skip-permissions` | `--mode auto` | `conversation_id`；当前没有额度，待实测（包括能否从 stdin 读任务） |
 
+阅读页只通过原生命令改变历史或文件，保留源会话。用户消息的 `fork_after_id` 指向上一轮结束位置，`checkpoint_id` 指向本轮文件检查点。
+
+- Claude Code 在 `--resume` 基础上加 `--resume-session-at <上条 assistant UUID> --fork-session`。仅向阅读页启动的 Claude 进程传入 `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1`。有匹配的 `file-history-snapshot` 时，确认后单独运行 `claude -p --resume <id> --rewind-files <user UUID>`，不传 prompt。
+- Codex 通过 `codex app-server --listen stdio://` 的 `thread/fork` 传入上一轮完成事件的 `lastTurnId`，再用 `exec resume` 续接返回的新线程。
+- OpenCode 的 `run --session <id> --fork` 只复制完整会话。Antigravity 暂无历史操作。
+
 三家都从标准输入读任务内容。最终回复和错误的取法：
 
 | Agent | 最终回复 | 失败 |

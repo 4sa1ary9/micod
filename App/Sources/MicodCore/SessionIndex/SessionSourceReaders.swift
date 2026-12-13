@@ -53,6 +53,8 @@ extension SessionSources {
         var cwd = ""
         var start: TimeInterval?
         var end: TimeInterval?
+        var previousAssistant: String?
+        var checkpoints = Set<String>()
         var customTitle: String?
         var summary: String?
         try readHistoryLines(url) { line, data in
@@ -64,6 +66,8 @@ extension SessionSources {
                 end = ts
             }
             switch header.type {
+            case "file-history-snapshot":
+                if let id = try historyObject(data())["messageId"] as? String { checkpoints.insert(id) }
             case "custom-title":
                 customTitle = try historyObject(data())["customTitle"] as? String
             case "summary":
@@ -74,7 +78,9 @@ extension SessionSources {
                       parent != nil || row["isSidechain"] as? Bool != true else { return }
                 let content = (row["message"] as? HistoryJSON)?["content"]
                 let messageTime = ts ?? end ?? 0
+                let uuid = row["uuid"] as? String
                 if header.type == "user" {
+                    let count = transcript.messages.count
                     // Claude Code 以用户身份注入的后台通知和系统提醒不是用户发的消息，归入工具结果，阅读时折叠在处理过程里。
                     let injected = ["<task-notification>", "<system-reminder>"]
                     if let text = content as? String {
@@ -82,18 +88,28 @@ extension SessionSources {
                         if injected.contains(where: text.hasPrefix) {
                             transcript.append(.tool, .toolResult, text, at: messageTime)
                         } else if !prefixes.contains(where: text.hasPrefix) {
-                            transcript.append(.user, .text, text, at: messageTime)
+                            transcript.append(.user, .text, text, at: messageTime,
+                                              forkAfterID: previousAssistant, checkpointID: uuid)
                         }
                     } else if let blocks = content as? [HistoryJSON] {
                         let userText = historyText(blocks.filter { $0["type"] as? String == "text" })
                         let isInjected = userText.map { text in injected.contains(where: text.hasPrefix) } ?? false
-                        transcript.append(isInjected ? .tool : .user, isInjected ? .toolResult : .text, userText, at: messageTime)
+                        if isInjected {
+                            transcript.append(.tool, .toolResult, userText, at: messageTime)
+                        } else {
+                            transcript.append(.user, .text, userText, at: messageTime,
+                                              forkAfterID: previousAssistant, checkpointID: uuid)
+                        }
                         for block in blocks where block["type"] as? String == "tool_result" {
                             let textBlocks = (block["content"] as? [HistoryJSON])?.filter { $0["type"] as? String == "text" }
                             transcript.append(.tool, .toolResult, historyText(textBlocks ?? block["content"]), at: messageTime)
                         }
                     }
+                    if transcript.messages.count > count, transcript.messages[count].role == .user {
+                        previousAssistant = nil
+                    }
                 } else {
+                    previousAssistant = uuid
                     for block in content as? [HistoryJSON] ?? [] {
                         switch block["type"] as? String {
                         case "text": transcript.append(.assistant, .text, block["text"] as? String, at: messageTime)
@@ -106,13 +122,17 @@ extension SessionSources {
             default: break
             }
         }
-        let firstUser = transcript.messages.first { $0.role == .user && $0.kind == .text }
+        var messages = transcript.messages
+        for i in messages.indices {
+            if let id = messages[i].checkpointID, !checkpoints.contains(id) { messages[i].checkpointID = nil }
+        }
+        let firstUser = messages.first { $0.role == .user && $0.kind == .text }
         let nativeTitle = nonempty(description) ?? nonempty(customTitle) ?? nonempty(summary)
         let title = nativeTitle ?? firstLine(firstUser?.text) ?? "（无标题）"
         let session = Session(agent: "claude", nativeID: id, cwd: cwd, title: title,
                               startedAt: start ?? 0, updatedAt: end ?? 0, parentSessionID: parent, sourcePath: url.path,
                               titleSource: nativeTitle == nil ? "fallback" : "native")
-        return SessionUpdate(session: session, position: position, messages: transcript.messages)
+        return SessionUpdate(session: session, position: position, messages: messages)
     }
 
     func readCodex(_ run: inout AgentSessionSync) throws {
@@ -166,8 +186,17 @@ extension SessionSources {
 
     private func codexTranscript(_ url: URL, sessionID: String) throws -> [SessionMessage] {
         var transcript = SessionTranscript(sessionID: sessionID)
+        var completedTurn: String?
+        let completion = Data(#""task_complete""#.utf8)
         try readHistoryLines(url) { line, data in
             let header = try HistoryLine(line, metadata: false, needsCWD: false)
+            if header.type == "event_msg" {
+                let event = data()
+                guard event.range(of: completion) != nil else { return }
+                let payload = try historyObject(event)["payload"] as? HistoryJSON
+                if payload?["type"] as? String == "task_complete" { completedTurn = payload?["turn_id"] as? String }
+                return
+            }
             guard header.type == "response_item" else { return }
             let row = try historyObject(data())
             guard let payload = row["payload"] as? HistoryJSON else { return }
@@ -188,7 +217,8 @@ extension SessionSources {
                                             "<permissions instructions>"]
                             guard !prefixes.contains(where: text.hasPrefix) else { continue }
                         }
-                        transcript.append(.user, .text, text, at: ts)
+                        transcript.append(.user, .text, text, at: ts, forkAfterID: completedTurn)
+                        completedTurn = nil
                     } else if role == "assistant", part["type"] as? String == "output_text" {
                         transcript.append(.assistant, .text, text, at: ts)
                     }

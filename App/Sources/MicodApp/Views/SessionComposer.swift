@@ -4,6 +4,19 @@ import SwiftUI
 
 @Observable @MainActor
 final class SessionDraft {
+    enum Destination: Equatable {
+        case fresh, branch(String), wholeCopy, append
+
+        var description: String {
+            switch self {
+            case .fresh: "发送时新建会话，不带入原会话历史"
+            case .branch: "发送时从这条消息之前分叉，保留原会话，不回退文件"
+            case .wholeCopy: "发送时复制完整会话，保留所有历史"
+            case .append: "编辑后追加到当前会话，保留所有历史"
+            }
+        }
+    }
+
     var text = ""
     var model: String?
     var effort: String?
@@ -11,6 +24,12 @@ final class SessionDraft {
     var running: Runner.Turn?
     var turn: TranscriptTurn?
     var error: String?
+    var status: String?
+    var fileResult: String?
+    var restoring = false
+    var previous: SessionDraft?
+    var destination: Destination?
+    private var forkProcess: Process?
     private var firstSeq = 0
 
     init(agent: String) throws {
@@ -18,49 +37,126 @@ final class SessionDraft {
         permission = settings.permissionOverrides[agent] ?? settings.permissionMode
     }
 
+    init(editing draft: SessionDraft, destination: Destination, text: String) {
+        previous = draft.previous ?? draft
+        self.destination = destination
+        self.text = text
+        model = draft.model
+        effort = draft.effort
+        permission = draft.permission
+    }
+
+    func didBindSession() {
+        // 分叉前仍在原会话显示发送中的消息，不能拿原会话里的同文消息替换它。
+        firstSeq = 0
+        previous = nil
+        destination = nil
+    }
+
+    func stop() {
+        running?.stop()
+        if let forkProcess, forkProcess.isRunning { forkProcess.terminate() }
+    }
+
+    func rewind(_ message: SessionMessage, in session: Session, app: AppModel) {
+        guard let agent = app.agents[session.agent], app.resumeBlocked(session) == nil,
+              app.terminals[session.id]?.isRunning != true else { return }
+        restoring = true
+        fileResult = nil
+        Task {
+            defer { restoring = false }
+            do {
+                fileResult = try await Task.detached {
+                    try agent.rewindFiles(in: session, before: message)
+                }.value
+            } catch { fileResult = error.localizedDescription }
+        }
+    }
+
     func send(_ reading: ReadingSession, app: AppModel) {
         let session = reading.session
-        guard let agent = app.agents[session.agent],
+        guard running == nil, let agent = app.agents[session.agent],
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let process = Runner.Turn()
         running = process
         let prompt = text
         text = ""
         error = nil
+        fileResult = nil
+        status = "正在发送…"
         firstSeq = session.messageCount
         turn = TranscriptTurn(user: SessionMessage(sessionID: session.id, seq: -1, role: .user,
                                                    kind: .text, text: prompt, ts: Date.now.timeIntervalSince1970))
-        Task { [permission, model, effort] in
+        Task { [permission, model, effort, destination] in
+            defer {
+                running = nil
+                status = nil
+                forkProcess = nil
+                app.requestSync()
+            }
             do {
-                let (result, boundID) = try await Task.detached(priority: .userInitiated) {
-                    let nativeID = session.nativeID.isEmpty ? nil : session.nativeID
-                    var boundID = nativeID
-                    let result = try process.run(agent: agent, cwd: session.cwd, sessionID: nativeID,
-                                                 prompt: prompt, permission: permission, model: model, effort: effort) { event in
-                        if case let .session(id) = event, boundID == nil {
-                            boundID = id
+                var command = agent
+                var resumeID = session.nativeID.isEmpty ? nil : session.nativeID
+                var needsID = resumeID == nil
+                if let destination {
+                    switch destination {
+                    case .fresh:
+                        resumeID = nil
+                        needsID = true
+                    case .branch(let anchor) where agent.id == "codex":
+                        status = "正在创建 Codex 分支…"
+                        let server = Process()
+                        forkProcess = server
+                        let id = try await agent.forkCodex(session, after: anchor, process: server)
+                        resumeID = id
+                        app.bindSession(session, nativeID: id)
+                    case .branch(let anchor):
+                        command = try agent.forking(after: anchor)
+                        needsID = true
+                    case .wholeCopy:
+                        command = try agent.forking(after: nil)
+                        needsID = true
+                    case .append:
+                        break
+                    }
+                }
+                status = "正在发送…"
+                let (reply, missingID) = try await Task.detached(priority: .userInitiated) { [command, resumeID, needsID] in
+                    var environment = ProcessInfo.processInfo.environment
+                    if command.id == "claude" { environment["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] = "1" }
+                    var waitingForID = needsID
+                    let reply = try process.run(agent: command, cwd: session.cwd, sessionID: resumeID,
+                                                prompt: prompt, permission: permission, model: model, effort: effort,
+                                                environment: environment) { event in
+                        if case let .session(id) = event, waitingForID, id != session.nativeID {
+                            waitingForID = false
                             DispatchQueue.main.async { app.bindSession(session, nativeID: id) }
-                        } else {
-                            DispatchQueue.main.async {
-                                if self.running === process { self.receive(event, id: session.id) }
-                            }
+                        }
+                        DispatchQueue.main.async {
+                            if self.running === process { self.receive(event, id: session.id) }
                         }
                     }
-                    return (result, boundID)
+                    return (reply, waitingForID)
                 }.value
-                receive(.final(result), id: session.id)
-                if boundID == nil { error = "Agent 未返回会话 ID，下一条消息将开启新会话。" }
+                receive(.final(reply), id: session.id)
+                if missingID {
+                    error = "Agent 未返回新的会话 ID，请检查原生会话后再发送。"
+                    text = prompt
+                } else if destination == .append {
+                    text = previous?.text ?? ""
+                    previous = nil
+                    self.destination = nil
+                }
             } catch {
                 self.error = error.localizedDescription
                 text = prompt
             }
-            running = nil
-            app.requestSync()
         }
     }
 
     private func receive(_ event: OutputEvent, id: String) {
         guard var turn else { return }
+        status = "正在回复…"
         let text: String
         let tool: Bool
         switch event {
@@ -81,7 +177,7 @@ final class SessionDraft {
     func turns(in reading: ReadingSession) -> [TranscriptTurn] {
         guard let turn else { return reading.turns }
         let native = reading.turns
-        guard let index = native.firstIndex(where: {
+        guard let index = native.lastIndex(where: {
             guard let user = $0.user, user.seq >= firstSeq else { return false }
             return user.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 == turn.user?.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -97,7 +193,9 @@ struct SessionComposer: View {
     let app: AppModel
     let reading: ReadingSession
     @Bindable var draft: SessionDraft
+    @Environment(\.colorScheme) private var colorScheme
     @State private var lookupError: String?
+    @Environment(\.openSettings) private var openSettings
     private var session: Session { reading.session }
     private var agent: AgentDefinition? { app.agents[session.agent] }
     private var reason: String? {
@@ -118,6 +216,17 @@ struct SessionComposer: View {
     var body: some View {
         let reason = reason
         VStack(alignment: .leading, spacing: 9) {
+            if let destination = draft.destination, draft.running == nil {
+                HStack {
+                    Text(destination.description).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("取消") { app.drafts[session.id] = draft.previous }
+                        .buttonStyle(.link)
+                }.font(.caption)
+            }
+            if let result = draft.fileResult {
+                Text(verbatim: result).font(.callout).textSelection(.enabled)
+            }
             if let reason {
                 Label(reason, systemImage: draft.running == nil ? "info.circle" : "clock")
                     .foregroundStyle(.secondary)
@@ -128,26 +237,26 @@ struct SessionComposer: View {
                     Text(verbatim: draft.text).lineLimit(3).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             } else {
-                MessageInput(text: $draft.text, submit: submit)
+                MessageInput(text: $draft.text, focusOnAppear: draft.destination != nil, submit: submit)
+                    .id(ObjectIdentifier(draft))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity)
-                    .overlay(alignment: .topLeading) {
-                        if draft.text.isEmpty {
-                            Text("发送消息…").font(.system(size: 14)).foregroundStyle(.secondary).allowsHitTesting(false)
-                        }
-                    }
             }
             HStack(spacing: 6) {
                 if session.nativeID.isEmpty {
-                    Menu {
+                    AgentBadge(agent: session.agent, model: app, size: 14)
+                    Menu(app.agentName(session.agent)) {
                         ForEach(app.registeredAgents, id: \.id) { item in
-                            Button(item.name) { app.newSession(cwd: session.cwd, agent: item.id) }
-                                .disabled(!item.available)
+                            if item.available {
+                                Button(item.name) { app.newSession(cwd: session.cwd, agent: item.id) }
+                            } else {
+                                Text("\(item.name) · \(item.unavailableReason ?? "未启用")").disabled(true)
+                            }
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            AgentBadge(agent: session.agent, model: app, size: 15)
-                            Text(app.agentName(session.agent))
+                        Divider()
+                        Button("在设置中管理 Agent…") {
+                            app.settingsTab = .agents
+                            openSettings()
                         }
                     }
                     .menuStyle(.borderlessButton).fixedSize().disabled(draft.running != nil)
@@ -174,7 +283,7 @@ struct SessionComposer: View {
                 }
                 .scrollIndicators(.hidden)
                 if draft.running != nil {
-                    Button("停止", systemImage: "stop.fill") { draft.running?.stop() }
+                    Button("停止", systemImage: "stop.fill") { draft.stop() }
                 } else {
                     Button("发送", systemImage: "arrow.up", action: submit)
                         .disabled(reason != nil || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -183,8 +292,10 @@ struct SessionComposer: View {
             .buttonStyle(.borderedProminent).buttonBorderShape(.circle).labelStyle(.iconOnly)
         }
         .padding(12)
-        .background(.regularMaterial, in: .rect(cornerRadius: 15))
-        .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(.quaternary).allowsHitTesting(false) }
+        .background(colorScheme == .light ? Color.white : Color(nsColor: .controlBackgroundColor),
+                    in: .rect(cornerRadius: 19))
+        .overlay { RoundedRectangle(cornerRadius: 19).strokeBorder(.primary.opacity(0.1)).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(0.07), radius: 8, y: 2)
         .frame(maxWidth: 760)
         .padding(.horizontal, 16).padding(.bottom, 14)
         .task(id: agent?.executable) {
@@ -210,6 +321,7 @@ struct SessionComposer: View {
 
 private struct MessageInput: NSViewRepresentable {
     @Binding var text: String
+    let focusOnAppear: Bool
     let submit: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -232,6 +344,12 @@ private struct MessageInput: NSViewRepresentable {
         editor.setAccessibilityLabel("发送消息")
         editor.delegate = context.coordinator
         scroll.documentView = editor
+        if focusOnAppear {
+            DispatchQueue.main.async {
+                editor.window?.makeFirstResponder(editor)
+                editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+            }
+        }
         return scroll
     }
 
@@ -240,6 +358,7 @@ private struct MessageInput: NSViewRepresentable {
         let editor = scroll.editor
         if !editor.hasMarkedText(), editor.string != text {
             editor.string = text
+            editor.needsDisplay = true
             scroll.needsLayout = true
         }
     }
@@ -249,8 +368,24 @@ private struct MessageInput: NSViewRepresentable {
         return CGSize(width: width, height: nsView.intrinsicContentSize.height)
     }
 
+    final class Editor: NSTextView {
+        override func draw(_ dirtyRect: NSRect) {
+            super.draw(dirtyRect)
+            if string.isEmpty && !hasMarkedText() {
+                ("发送消息…" as NSString).draw(at: textContainerOrigin, withAttributes: [
+                    .font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.placeholderTextColor
+                ])
+            }
+        }
+
+        override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+            super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+            needsDisplay = true
+        }
+    }
+
     final class EditorScrollView: NSScrollView {
-        let editor = NSTextView()
+        let editor = Editor()
         private var visibleHeight: CGFloat = 36
 
         override var intrinsicContentSize: NSSize {
@@ -278,7 +413,8 @@ private struct MessageInput: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let editor = notification.object as? NSTextView else { return }
-            input.text = editor.string
+            editor.needsDisplay = true
+            if !editor.hasMarkedText() { input.text = editor.string }
             editor.enclosingScrollView?.needsLayout = true
         }
 
