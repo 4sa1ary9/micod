@@ -188,3 +188,38 @@ private func populateChains(_ store: TaskStore) throws {
     #expect(pending.node == nil)
     #expect(pending.status == .queued)
 }
+
+@Test func manualLinksJoinAndLeaveChainsWithoutCreatingTasks() throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let store = try TaskStore(home: home.url)
+    try populateChains(store)
+    try store.pool.write { db in
+        try db.execute(sql: """
+            INSERT INTO session (id, agent, native_id, cwd, title, started_at, updated_at, origin, source_path, message_count)
+            VALUES ('claude:root-session', 'claude', 'root-session', '', '主会话', 1, 9, 'indexed', '', 0),
+                   ('codex:a', 'codex', 'a', '', '实现', 0, 4, 'indexed', '', 0),
+                   ('codex:b', 'codex', 'b', '', '检查', 3, 5, 'indexed', '', 0)
+            """)
+    }
+    let library = try SessionLibrary(environment: home.environment)
+    let root = try #require(try library.session(id: "claude:root-session"))
+    let a = try #require(try library.session(id: "codex:a"))
+    try library.linkSession("codex:b", to: a)
+    let id = try #require(try library.sessionChains(sessionIDs: [a.id])[a.id]?.chainID)
+    #expect(try library.chainDetail(id: id)?.tasks.isEmpty == true)
+    try library.unlinkSession("codex:b")
+    #expect(try library.chainDetail(id: id) == nil)
+
+    try library.linkSession(a.id, to: root)
+    #expect(try library.sessionChains(sessionIDs: [a.id])[a.id]?.chainID == "c")
+    let groups = try library.sessionGroups()[nil] ?? []
+    #expect(!groups.contains { $0.root.id == a.id })
+    #expect(groups.first { $0.id == "c" }?.delegated.last?.node?.id == a.id)
+    let chain = try #require(try library.chainDetail(id: "c"))
+    #expect(chain.nodes.last?.linkedSession == a)
+    #expect(chain.tasks.count == 5)
+    try library.unlinkSession(a.id)
+    #expect(try library.chainDetail(id: "c")?.tasks.count == 5)
+    #expect(try library.sessionGroups()[nil]?.contains { $0.root.id == a.id } == true)
+}

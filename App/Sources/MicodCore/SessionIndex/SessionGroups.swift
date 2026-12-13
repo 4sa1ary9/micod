@@ -19,7 +19,7 @@ public struct SessionGroup: Sendable, Equatable, Identifiable {
         public let agent: String
         public let title: String
         public let depth: Int
-        public let status: TaskStatus
+        public let status: TaskStatus?
         public let node: Node?
         public let updatedAt: TimeInterval
     }
@@ -52,7 +52,7 @@ extension SessionLibrary {
                 guard byID[rootID] != nil, roots[rootID] == nil else { continue }
                 let id: String = row["id"]
                 roots[rootID] = row
-                let nodes = Self.groupNodes(tasks: try Self.chainTasks(db, id: id), plan: try Self.confirmedPlan(db, id: id))
+                let nodes = try Self.chainNodes(db, id: id, tasks: Self.chainTasks(db, id: id), plan: Self.confirmedPlan(db, id: id))
                 chains[rootID] = nodes
                 members.formUnion(nodes.compactMap(\.sessionID))
             }
@@ -83,8 +83,7 @@ extension SessionLibrary {
                             continue
                         }
                         let child = task.sessionID.flatMap { byID[$0] }.map(node)
-                        let last = task.rounds[task.rounds.count - 1]
-                        let time = (last.endedAt ?? last.startedAt ?? last.createdAt).timeIntervalSince1970
+                        let time = task.rounds.last.map { ($0.endedAt ?? $0.startedAt ?? $0.createdAt).timeIntervalSince1970 } ?? 0
                         delegated.append(.init(id: task.id, agent: task.agent, title: child?.session.title ?? task.title,
                                                depth: depth, status: task.status, node: child,
                                                updatedAt: max(time, child?.updatedAt ?? 0)))

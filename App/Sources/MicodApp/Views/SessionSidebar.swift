@@ -20,6 +20,37 @@ struct SessionSidebar: View {
     @State private var workspaceFrames: [String: CGRect] = [:]
     @GestureState private var drag: (workspace: Workspace, point: CGPoint)?
 
+    @State private var sessionFrames: [String: CGRect] = [:]
+    @GestureState private var sessionDrag: (session: Session, point: CGPoint)?
+
+    private func dropTarget(at point: CGPoint, excluding source: String) -> SessionGroup? {
+        guard let id = sessionFrames.first(where: { $0.key != source && $0.value.contains(point) })?.key else { return nil }
+        return model.sessionGroups.values.joined().first { $0.root.id == id }
+    }
+
+    private func draggableRow(_ node: SessionGroup.Node, now: Date, pinned: Bool = false) -> some View {
+        SidebarSessionRow(model: model, node: node, now: now, pinned: pinned)
+            .opacity(sessionDrag?.session.id == node.id ? 0.45 : 1)
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 6, coordinateSpace: .named("workspaceList"))
+                    .updating($sessionDrag) { value, state, _ in state = (node.session, value.location) }
+                    .onEnded { value in
+                        if let target = dropTarget(at: value.location, excluding: node.id) {
+                            model.linkSession(node.id, to: target.root.session)
+                        }
+                    }
+            )
+            .background(dropArea(node.id))
+    }
+
+    private func dropArea(_ id: String) -> some View {
+        Color.clear
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("workspaceList")) } action: {
+                sessionFrames[id] = $0
+            }
+            .onDisappear { sessionFrames[id] = nil }
+    }
+
     private var orderedWorkspaces: [Workspace] {
         if !workspaceOrder.isEmpty {
             let positions = Dictionary(uniqueKeysWithValues: workspaceOrder.enumerated().map { ($1, $0) })
@@ -85,7 +116,7 @@ struct SessionSidebar: View {
                             if !pins.isEmpty {
                                 sectionTitle("已置顶")
                                 ForEach(pins) { node in
-                                    SidebarSessionRow(model: model, node: node, now: context.date, pinned: true)
+                                    draggableRow(node, now: context.date, pinned: true)
                                 }
                             }
                             HStack {
@@ -121,7 +152,31 @@ struct SessionSidebar: View {
                     }
                     .coordinateSpace(name: "workspaceList")
                     .overlay(alignment: .topLeading) {
-                        if let drag {
+                        if let drag = sessionDrag {
+                            let target = dropTarget(at: drag.point, excluding: drag.session.id)
+                            if let target, let frame = sessionFrames[target.root.id] {
+                                RoundedRectangle(cornerRadius: 11)
+                                    .fill(Color.accentColor.opacity(0.1))
+                                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                                    .frame(width: frame.width, height: frame.height)
+                                    .offset(x: frame.minX, y: frame.minY)
+                                    .allowsHitTesting(false)
+                            }
+                            HStack(spacing: 6) {
+                                AgentBadge(agent: drag.session.agent, model: model, size: 14)
+                                if let target {
+                                    Text(target.chainID == nil ? "组成编排" : "加入编排").foregroundStyle(Color.accentColor)
+                                    Text(target.title)
+                                } else {
+                                    Text(drag.session.title)
+                                }
+                            }
+                            .font(.callout).lineLimit(1).padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(.regularMaterial, in: .rect(cornerRadius: 9))
+                            .shadow(color: .black.opacity(0.16), radius: 5, y: 2)
+                            .offset(x: 8, y: drag.point.y - 48)
+                            .allowsHitTesting(false)
+                        } else if let drag {
                             Label(drag.workspace.name, systemImage: "folder.fill")
                                 .lineLimit(1).padding(.horizontal, 10).padding(.vertical, 6)
                                 .background(.regularMaterial, in: .rect(cornerRadius: 9))
@@ -135,14 +190,6 @@ struct SessionSidebar: View {
                 }
             }
             footer
-        }
-        .alert("重命名", isPresented: Binding(
-            get: { model.renameTarget != nil }, set: { if !$0 { model.renameTarget = nil } }
-        ), presenting: model.renameTarget) { target in
-            TextField("标题", text: Binding(get: { model.renameText }, set: { model.renameText = $0 }))
-            Button("取消", role: .cancel) {}
-            Button("保存") { model.rename(target) }
-                .disabled(model.renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .alert("删除工作区？", isPresented: Binding(
             get: { deletingWorkspace != nil }, set: { if !$0 { deletingWorkspace = nil } }
@@ -160,14 +207,6 @@ struct SessionSidebar: View {
             }
         } message: { workspace in
             Text("“\(workspace.name)”中的会话会移到“未归类”，匹配其他工作区的会话会重新归类。不会删除会话或文件。")
-        }
-        .alert("删除会话？", isPresented: Binding(
-            get: { model.deletingSession != nil }, set: { if !$0 { model.deletingSession = nil } }
-        ), presenting: model.deletingSession) { session in
-            Button("取消", role: .cancel) {}
-            Button("删除会话", role: .destructive) { model.changeVisibility(session, hidden: true, delete: true) }
-        } message: { session in
-            Text("\(model.agentName(session.agent)) · \(session.title)\n\(model.agents[session.agent]?.deletionDescription(session) ?? "")")
         }
         .onChange(of: model.workspaces.map(\.id)) { _, _ in
             if !workspaceOrder.isEmpty { saveOrder(orderedWorkspaces.map(\.id)) }
@@ -366,9 +405,10 @@ struct SessionSidebar: View {
                 ForEach(groups.prefix(limit)) { group in
                     if let chainID = group.chainID {
                         card(group, chainID: chainID, now: now)
+                            .background(dropArea(group.root.id))
                             .padding(.leading, 23).padding(.vertical, 3)
                     } else {
-                        SidebarSessionRow(model: model, node: group.root, now: now)
+                        draggableRow(group.root, now: now)
                     }
                 }
                 if groups.count > limit {
@@ -426,18 +466,13 @@ struct SessionSidebar: View {
                     }.frame(minHeight: 34)
                 }
                 .help(group.title)
-                .contextMenu {
-                    Button("打开主会话") { model.openSession(group.root.id) }
-                    Button("显示编排") { model.openOrchestration(group) }
-                    Button("进入全尺寸链路视图") { model.openChain(id: chainID) }
-                    Divider()
-                    TitleActions(model: model, target: .chain(chainID), title: group.title)
-                }
+                .contextMenu { ChainActions(model: model, chainID: chainID) }
                 Button {
                     withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) { chainExpansion[chainID] = !expanded }
                     UserDefaults.standard.set(chainExpansion, forKey: "sidebarChainExpansion")
                 } label: {
-                    Image(systemName: expanded ? "minus" : "plus")
+                    Image(systemName: "chevron.down")
+                        .rotationEffect(.degrees(expanded ? 0 : -90))
                         .font(.caption).foregroundStyle(.secondary).frame(width: 24, height: 28).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -474,9 +509,7 @@ struct SessionSidebar: View {
             .padding(.vertical, 4)
         }
         .contextMenu {
-            if let session = model.sessionGroups.values.joined().flatMap(\.sessions).first(where: { $0.id == hit.sessionID }) {
-                SessionActions(model: model, session: session)
-            }
+            SessionActions(model: model, sessionID: hit.sessionID)
         }
         .help(hit.title)
     }
@@ -640,7 +673,7 @@ private struct SidebarTree: View {
         let node = task == nil ? group.root : task?.node
         let agent = task?.agent ?? group.root.session.agent
         let selected = !model.showingChain && node != nil && model.sessionID == node?.id
-        let status = task.map { StatusGlyph.Status.task($0.status) } ?? .chain(group.chainStatus ?? .idle)
+        let status = task.map { $0.status.map(StatusGlyph.Status.task) ?? .linked } ?? (group.chainStatus == .idle && !group.delegated.isEmpty ? .linked : .chain(group.chainStatus ?? .idle))
         let shape = RoundedRectangle(cornerRadius: 10)
         return Button {
             if let node { model.openSession(node.id) }
@@ -681,7 +714,7 @@ private struct SidebarTree: View {
             }
         }
         .contextMenu {
-            if let node { SessionActions(model: model, session: node.session) }
+            if let node { SessionActions(model: model, sessionID: node.id) }
         }
         .help(model.agentName(agent) + " · " + (task?.title ?? group.root.session.title))
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -751,7 +784,7 @@ private struct SidebarSessionRow: View {
         .contentShape(Rectangle())
         .padding(.leading, pinned || number != nil ? 0 : 23)
         .onHover { hovered = $0 }
-        .contextMenu { SessionActions(model: model, session: session, canPin: number == nil) }
+        .contextMenu { SessionActions(model: model, sessionID: session.id) }
     }
 }
 
@@ -810,18 +843,48 @@ private struct TitleActions: View {
 
     var body: some View {
         Button("重命名…", systemImage: "pencil") { model.beginRename(target, title: title) }
-        Button("重新起名", systemImage: "sparkles") { model.nameTitles(target) }.disabled(model.namingProcess != nil)
     }
 }
 
-private struct SessionActions: View {
+struct ChainActions: View {
     let model: AppModel
-    let session: Session
-    var canPin = false
+    let chainID: String
 
     var body: some View {
+        if let group = model.sessionGroups.values.joined().first(where: { $0.chainID == chainID }) {
+            Button("打开主会话", systemImage: "bubble.left") { model.openSession(group.root.id) }
+            Button("显示编排", systemImage: "list.bullet") { model.openOrchestration(group) }
+            if model.chainID != chainID {
+                Button("进入全尺寸链路视图", systemImage: "arrow.up.left.and.arrow.down.right") { model.openChain(id: chainID) }
+            }
+            Divider()
+            TitleActions(model: model, target: .chain(chainID), title: group.title)
+        }
+    }
+}
+
+struct SessionActions: View {
+    let model: AppModel
+    let sessionID: String?
+
+    var body: some View {
+        if let sessionID,
+           let group = model.sessionGroups.values.joined().first(where: { $0.sessions.contains { $0.id == sessionID } }),
+           let session = group.sessions.first(where: { $0.id == sessionID }) {
+            actions(session, group: group)
+        }
+    }
+
+    @ViewBuilder
+    private func actions(_ session: Session, group: SessionGroup) -> some View {
+        if model.showingChain || model.sessionID != session.id {
+            Button("打开会话", systemImage: "bubble.left") { model.openSession(session.id) }
+        }
         TitleActions(model: model, target: .session(session.id), title: session.title)
-        if canPin {
+        if group.delegated.contains(where: { $0.status == nil && $0.node?.id == session.id }) {
+            Button("移出编排", systemImage: "minus.circle") { model.linkSession(session.id, to: nil) }
+        }
+        if group.chainID == nil && group.root.id == session.id {
             let pinned = model.pinnedSessionIDs.contains(session.id)
             Button(pinned ? "取消置顶" : "置顶", systemImage: pinned ? "pin.slash" : "pin") {
                 model.togglePin(session.id)
@@ -841,12 +904,12 @@ private struct SessionActions: View {
         Button("在 Finder 中显示原文件", systemImage: "doc") {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: session.sourcePath)])
         }.disabled(!FileManager.default.fileExists(atPath: session.sourcePath))
-        Button("拷贝会话 ID", systemImage: "doc.on.doc") {
+        Button("复制会话 ID", systemImage: "doc.on.doc") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(session.nativeID, forType: .string)
         }
         Divider()
-        Button("移除", systemImage: "archivebox") { model.changeVisibility(session, hidden: true) }
+        Button("移除会话", systemImage: "archivebox") { model.changeVisibility(session, hidden: true) }
         Button("删除会话…", systemImage: "trash", role: .destructive) { model.deletingSession = session }
             .disabled(!model.canDelete(session))
         if let reason = model.agents[session.agent]?.deletionUnavailable(session) {

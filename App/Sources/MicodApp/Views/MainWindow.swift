@@ -49,6 +49,38 @@ struct MainWindow: View {
         }
         .navigationSplitViewStyle(.balanced)
         .sheet(isPresented: $model.showSuggestions) { WorkspaceSuggestions(model: model) }
+        .sheet(isPresented: Binding(
+            get: { model.renameTarget != nil }, set: { if !$0 { model.renameTarget = nil } }
+        )) {
+            if let target = model.renameTarget {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("重命名").font(.headline)
+                    TextField("标题", text: $model.renameText).textFieldStyle(.roundedBorder)
+                    if let error = model.renameError {
+                        Text(error).foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack {
+                        Button("自动生成", systemImage: "sparkles") { model.nameTitles(target) }
+                            .disabled(model.namingProcess != nil)
+                        if model.namingProcess != nil { ProgressView().controlSize(.small) }
+                        Spacer()
+                        Button("取消", role: .cancel) { model.renameTarget = nil }.keyboardShortcut(.cancelAction)
+                        Button("保存") { model.rename(target) }
+                            .keyboardShortcut(.defaultAction)
+                            .disabled(model.renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+                .padding(22).frame(width: 420)
+            }
+        }
+        .alert("删除会话？", isPresented: Binding(
+            get: { model.deletingSession != nil }, set: { if !$0 { model.deletingSession = nil } }
+        ), presenting: model.deletingSession) { session in
+            Button("取消", role: .cancel) {}
+            Button("删除会话", role: .destructive) { model.changeVisibility(session, hidden: true, delete: true) }
+        } message: { session in
+            Text("\(model.agentName(session.agent)) · \(session.title)\n\(model.agents[session.agent]?.deletionDescription(session) ?? "")")
+        }
         .alert("micod", isPresented: Binding(
             get: { model.errorMessage != nil },
             set: { if !$0 { model.errorMessage = nil } }

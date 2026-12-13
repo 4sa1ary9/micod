@@ -223,7 +223,7 @@ struct SessionReader: View {
                         showingChart.toggle()
                     } label: {
                         HStack(spacing: 6) {
-                            StatusGlyph(status: .chain(chain.summary.status))
+                            StatusGlyph(status: chain.rootStatus)
                             Text(chain.summary.title).lineLimit(1).frame(maxWidth: 156)
                             Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
                                 .rotationEffect(.degrees(showingChart ? 180 : 0))
@@ -259,6 +259,7 @@ struct SessionReader: View {
                 }
                 .accessibilityLabel(showPanel ? "隐藏编排" : "显示编排")
                 .help(chain.summary.title)
+                .contextMenu { ChainActions(model: model, chainID: chain.summary.id) }
             }
         }
         .font(.callout)
@@ -335,6 +336,7 @@ struct SessionReader: View {
                 .font(.system(size: 21, weight: .semibold))
                 .lineLimit(2)
                 .help(session.title)
+                .contextMenu { SessionActions(model: model, sessionID: session.id) }
                 .accessibilityAddTraits(.isHeader)
 
             ViewThatFits(in: .horizontal) {
@@ -382,6 +384,7 @@ struct SessionReader: View {
                     }
                     .buttonStyle(.plain)
                     .help(child.title)
+                    .contextMenu { SessionActions(model: model, sessionID: child.id) }
                 }
             }
             .padding(.top, 3)

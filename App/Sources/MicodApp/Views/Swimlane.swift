@@ -14,7 +14,7 @@ struct Swimlane: View {
     private let barHeight: CGFloat = 26
     private let rightPadding: CGFloat = 42
     private let unit: CGFloat = 4
-    private var origin: Date { chain.summary.createdAt }
+    private var origin: Date { chain.timelineStart }
 
     private struct Span {
         let start: TimeInterval
@@ -28,10 +28,10 @@ struct Swimlane: View {
 
     private struct Bar: Identifiable {
         let node: ChainNode
-        let task: TaskRecord
+        let task: TaskRecord?
         let span: Span
         let y: CGFloat
-        var id: String { task.id }
+        var id: String { task?.id ?? node.id }
     }
 
     private struct Lane: Identifiable {
@@ -64,7 +64,8 @@ struct Swimlane: View {
         let layout = layout(now: now)
         let nativeWidth = labelWidth + layout.duration * unit + rightPadding
         return ChainCanvas(size: CGSize(width: nativeWidth, height: layout.height),
-                           zoom: $zoom, fixedWidth: labelWidth + rightPadding, compact: compact) { scale in
+                           zoom: $zoom, fixedWidth: labelWidth + rightPadding,
+                           chainNeedsFit: chain.nodes.contains { $0.linkedSession != nil }, compact: compact) { scale in
             plot(layout, pointsPerSecond: unit * scale)
         }
     }
@@ -77,14 +78,19 @@ struct Swimlane: View {
         }
 
         var agents: Set<String> = []
-        let order = chain.tasks.map(\.agent).filter { agents.insert($0).inserted }
+        let order = chain.nodes.map(\.agent).filter { agents.insert($0).inserted }
         let groups = Dictionary(grouping: chain.nodes, by: \.agent)
         var lanes: [Lane] = []
         var bars: [Bar] = []
         var top = rulerHeight + rowHeight
         for agent in order {
-            let nodes = (groups[agent] ?? []).map { node in
-                (node, node.rounds.map { ($0, span($0)) }.sorted { $0.1.start < $1.1.start })
+            let nodes = (groups[agent] ?? []).map { node -> (ChainNode, [(TaskRecord?, Span)]) in
+                if let session = node.linkedSession {
+                    let start = session.startedAt - origin.timeIntervalSince1970
+                    let end = session.updatedAt - origin.timeIntervalSince1970
+                    return (node, [(nil, Span(start: start, end: end))])
+                }
+                return (node, node.rounds.map { ($0, span($0)) }.sorted { $0.1.start < $1.1.start })
             }.sorted { $0.1[0].1.start < $1.1[0].1.start }
             var occupied: [[Span]] = []
             for (node, rounds) in nodes {
@@ -101,9 +107,8 @@ struct Swimlane: View {
             lanes.append(Lane(agent: agent, top: top, height: height))
             top += height
         }
-        let lastEnd = chain.tasks.compactMap(\.endedAt).max()?.timeIntervalSince(origin) ?? 0
-        let rootEnd = max(0, lastEnd, now ?? 0)
-        let duration = max(1, rootEnd, bars.map(\.span.end).max() ?? 0)
+        let rootEnd = max(chain.summary.createdAt.timeIntervalSince(origin), now ?? 0, bars.map(\.span.end).max() ?? 0)
+        let duration = max(1, rootEnd)
         return Layout(lanes: lanes, bars: bars, rootEnd: rootEnd, duration: duration, now: now, height: top + 8)
     }
 
@@ -143,7 +148,7 @@ struct Swimlane: View {
                     }
                 }
                 for item in layout.bars {
-                    let parent = item.task.parentTaskId.flatMap { taskBars[$0] }
+                    let parent = item.task?.parentTaskId.flatMap { taskBars[$0] }
                     let start = parent?.span.start ?? 0
                     let end = parent?.span.end ?? layout.rootEnd
                     let from = CGPoint(x: x(max(start, min(end, item.span.start))), y: parent?.y ?? rootY)
@@ -179,11 +184,12 @@ struct Swimlane: View {
             }
 
             let rootWidth = max(20, layout.rootEnd * pointsPerSecond)
-            bar(agent: chain.rootAgent, title: "主会话", status: .chain(chain.summary.status),
+            bar(agent: chain.rootAgent, title: "主会话", status: chain.rootStatus,
                 width: rootWidth, selected: compact ? chain.sessionID(for: nil) == model.sessionID : model.selectedNodeID == nil) {
                 if compact { model.openSession(chain.sessionID(for: nil)) } else { model.selectNode(nil) }
             }
                 .disabled(compact && chain.sessionID(for: nil) == nil)
+                .contextMenu { SessionActions(model: model, sessionID: chain.sessionID(for: nil)) }
                 .position(x: x(0) + rootWidth / 2, y: rootY)
 
             ForEach(layout.bars) { item in
@@ -191,14 +197,15 @@ struct Swimlane: View {
                 let deviation = chain.deviationDescription(for: item.node, model: model)
                 let selectedRound = model.selectedRoundID ?? item.node.rounds.last?.id
                 let session = chain.sessionID(for: item.node.id)
-                bar(agent: item.task.agent, title: item.node.title, status: .task(item.task.status),
-                    width: width, selected: compact ? session == model.sessionID : model.selectedNodeID == item.node.id && selectedRound == item.task.id,
+                bar(agent: item.node.agent, title: item.node.title, status: item.task.map { .task($0.status) } ?? .linked,
+                    width: width, selected: compact ? session == model.sessionID : model.selectedNodeID == item.node.id && selectedRound == item.task?.id,
                     deviation: deviation) {
                     if compact { model.openSession(session) }
-                    else { model.selectNode(item.node.id, roundID: item.task.id) }
+                    else { model.selectNode(item.node.id, roundID: item.task?.id) }
                 }
                 .disabled(compact && session == nil)
-                .help(item.task.prompt)
+                .contextMenu { SessionActions(model: model, sessionID: session) }
+                .help(item.task?.prompt ?? item.node.title)
                 .position(x: x(item.span.start) + width / 2, y: item.y)
             }
             if let now = layout.now {

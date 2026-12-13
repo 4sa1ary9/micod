@@ -45,11 +45,13 @@ public struct ChainNode: Identifiable, Sendable {
     public let rounds: [TaskRecord]
     public let deviation: Deviation?
 
+    public internal(set) var linkedSession: Session?
+
     public var sessionID: String? {
-        rounds.reversed().compactMap(\.childSessionId).first.map { "\(agent):\($0)" }
+        linkedSession?.id ?? rounds.reversed().compactMap(\.childSessionId).first.map { "\(agent):\($0)" }
     }
 
-    public var status: TaskStatus { rounds[rounds.count - 1].status }
+    public var status: TaskStatus? { rounds.last?.status }
 }
 
 public struct ChainDetail: Sendable {
@@ -89,7 +91,7 @@ extension SessionLibrary {
             else { return nil }
             let tasks = try Self.chainTasks(db, id: id)
             let plan = try Self.confirmedPlan(db, id: id)
-            let nodes = Self.groupNodes(tasks: tasks, plan: plan)
+            let nodes = try Self.chainNodes(db, id: id, tasks: tasks, plan: plan)
             let pending = try String.fetchOne(db, sql: """
                 SELECT id FROM plan WHERE chain_id = ? AND status = 'pending' ORDER BY version DESC LIMIT 1
                 """, arguments: [id])
@@ -173,6 +175,17 @@ extension SessionLibrary {
             }
         }
         return titles
+    }
+
+    static func chainNodes(_ db: Database, id: String, tasks: [TaskRecord], plan: [PlanNode]) throws -> [ChainNode] {
+        let linked = try Row.fetchAll(db, sql: """
+            SELECT s.* FROM manual_link l JOIN visible_session s ON s.id = l.session_id
+            WHERE l.chain_id = ? ORDER BY s.started_at, s.id
+            """, arguments: [id]).map(Session.init)
+        return groupNodes(tasks: tasks, plan: plan) + linked.map {
+            ChainNode(id: $0.id, parentID: nil, agent: $0.agent, title: $0.title,
+                      rounds: [], deviation: nil, linkedSession: $0)
+        }
     }
 
     static func groupNodes(tasks: [TaskRecord], plan: [PlanNode]) -> [ChainNode] {

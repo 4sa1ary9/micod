@@ -18,7 +18,6 @@ struct ChainView: View {
 
     private var presentation: Binding<Presentation> { compact ? $floatingPresentation : $fullPresentation }
 
-    private var startedAt: Date? { chain.tasks.compactMap(\.startedAt).min() }
     private var workspaceName: String {
         model.workspaces.first { $0.id == chain.summary.workspaceID }?.name ?? "未归类"
     }
@@ -69,7 +68,7 @@ struct ChainView: View {
                 HStack(spacing: 8) {
                     title
                     Spacer(minLength: 0)
-                    let status = StatusGlyph.Status.chain(chain.summary.status)
+                    let status = chain.rootStatus
                     HStack(spacing: 2) {
                         StatusGlyph(status: status)
                         Text(status.appearance.name).font(.caption).foregroundStyle(.secondary)
@@ -138,20 +137,21 @@ struct ChainView: View {
             .font(.headline)
             .lineLimit(compact ? 2 : 1)
             .help(chain.summary.title)
+            .contextMenu { ChainActions(model: model, chainID: chain.summary.id) }
             .accessibilityAddTraits(.isHeader)
     }
 
     private var metadata: some View {
         HStack(spacing: 12) {
             Text(workspaceName).lineLimit(1).help(workspaceName)
-            Text("开始 \(chain.summary.createdAt.formatted(date: .abbreviated, time: .shortened))")
+            Text("开始 \(chain.timelineStart.formatted(date: .abbreviated, time: .shortened))")
                 .lineLimit(1)
             if chain.summary.status == .running {
                 TimelineView(.periodic(from: .now, by: 60)) { context in
                     elapsed(ending: context.date)
                 }
             } else {
-                elapsed(ending: chain.tasks.compactMap(\.endedAt).max())
+                elapsed(ending: chain.timelineEnd)
             }
         }
         .font(.caption)
@@ -169,7 +169,7 @@ struct ChainView: View {
     }
 
     private func elapsed(ending end: Date?) -> Text {
-        guard let start = startedAt, let end else { return Text("耗时 —") }
+        guard let start = chain.activityStart, let end else { return Text("耗时 —") }
         let elapsed = Duration.seconds(max(0, end.timeIntervalSince(start)))
             .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
         return Text("耗时 \(elapsed)")
@@ -255,13 +255,13 @@ private struct CallTree: View {
             .accessibilityHidden(true)
             .allowsHitTesting(false)
 
-            card(id: nil, agent: chain.rootAgent, title: "主会话", status: .chain(chain.summary.status))
+            card(id: nil, agent: chain.rootAgent, title: "主会话", status: chain.rootStatus)
                 .position(layout.root)
             ForEach(chain.nodes) { node in
                 if let point = layout.nodes[node.id] {
                     let deviation = chain.deviationDescription(for: node, model: model)
                     let peers = chain.concurrentDescriptions(for: node)
-                    card(id: node.id, agent: node.agent, title: node.title, status: .task(node.status),
+                    card(id: node.id, agent: node.agent, title: node.title, status: node.status.map(StatusGlyph.Status.task) ?? .linked,
                          rounds: node.rounds.count, deviation: deviation, peers: peers)
                         .position(point)
                 }
@@ -333,6 +333,7 @@ private struct CallTree: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .disabled(compact && session == nil)
         .help(hints)
+        .contextMenu { SessionActions(model: model, sessionID: session) }
     }
 
     private func placeholder(_ node: PlanNode) -> some View {
@@ -354,6 +355,7 @@ struct ChainCanvas<Content: View>: View {
     let size: CGSize
     @Binding var zoom: CGFloat
     var fixedWidth: CGFloat? = nil
+    var chainNeedsFit = false
     var compact = false
     @ViewBuilder let content: (CGFloat) -> Content
     @GestureState private var magnification: CGFloat = 1
@@ -365,11 +367,12 @@ struct ChainCanvas<Content: View>: View {
             } else {
                 min(viewport.size.width / size.width, viewport.size.height / size.height)
             }
-            let minimum = fixedWidth == nil ? 0.5 : min(0.5, fit)
-            let maximum: CGFloat = fixedWidth == nil ? 2 : 8
+            let minimum = fixedWidth == nil || chainNeedsFit ? 0.5 : min(0.5, fit)
+            let maximum: CGFloat = fixedWidth == nil ? 2 : (chainNeedsFit ? max(8, 1 / fit) : 8)
             ScrollView([.horizontal, .vertical]) {
                 let fitted = fixedWidth == nil ? max(0.7, min(1, viewport.size.width / size.width)) : fit
-                content(compact ? fitted * zoom * magnification : max(minimum, min(maximum, zoom * magnification)))
+                let fitTimeline = fixedWidth != nil && chainNeedsFit
+                content(compact || fitTimeline ? fitted * zoom * magnification : max(minimum, min(maximum, zoom * magnification)))
                     .frame(minWidth: viewport.size.width, minHeight: viewport.size.height,
                            alignment: compact && fixedWidth == nil ? .top : .topLeading)
             }
@@ -382,13 +385,13 @@ struct ChainCanvas<Content: View>: View {
                 if !compact {
                     ToolbarItemGroup {
                     Button {
-                        zoom = max(minimum, min(maximum, fit))
+                        zoom = chainNeedsFit ? 1 : max(minimum, min(maximum, fit))
                     } label: {
                         Label("适合窗口", systemImage: "arrow.up.left.and.arrow.down.right")
                     }
                     .help("适合窗口")
                     Button {
-                        zoom = 1
+                        zoom = chainNeedsFit ? 1 / fit : 1
                     } label: {
                         Label("实际大小", systemImage: "1.magnifyingglass")
                     }
@@ -404,6 +407,20 @@ struct ChainCanvas<Content: View>: View {
 }
 
 extension ChainDetail {
+    var activityStart: Date? {
+        (tasks.compactMap(\.startedAt) + nodes.compactMap(\.linkedSession).map { Date(timeIntervalSince1970: $0.startedAt) }).min()
+    }
+
+    var timelineStart: Date { min(summary.createdAt, activityStart ?? summary.createdAt) }
+
+    var timelineEnd: Date? {
+        (tasks.compactMap(\.endedAt) + nodes.compactMap(\.linkedSession).map { Date(timeIntervalSince1970: $0.updatedAt) }).max()
+    }
+
+    var rootStatus: StatusGlyph.Status {
+        summary.status == .idle && !nodes.isEmpty ? .linked : .chain(summary.status)
+    }
+
     func sessionID(for nodeID: String?) -> String? {
         if let nodeID {
             return nodes.first { $0.id == nodeID }?.sessionID

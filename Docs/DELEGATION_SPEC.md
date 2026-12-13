@@ -131,7 +131,8 @@ message(session_id, seq, role, kind, text, ts, fork_after_id, checkpoint_id)  --
 message_fts USING fts5(text, content='message', tokenize='trigram')
 title_override(type, id, title, source, PRIMARY KEY(type, id)) -- session | chain，manual | generated
 hidden_session(session_id TEXT PRIMARY KEY)  -- 仅在 micod 隐藏，重建索引时保留
-chain(id, workspace_id, title, root_session_id, root_agent, cwd, created_at, updated_at)
+chain(id, workspace_id, title, root_session_id, root_agent, cwd, created_at, updated_at, manual) -- 手动组卡时 manual = 1
+manual_link(session_id TEXT PRIMARY KEY, chain_id REFERENCES chain(id))
 plan(id, chain_id, version, title, mode, status, goal, nodes_json, user_note, created_at, decided_at)
      -- status: pending | confirmed | rejected | superseded；同链路再次提交时旧的 pending 改为 superseded
 task(id, chain_id, parent_task_id, parent_session_id, agent, model, effort,
@@ -145,6 +146,7 @@ event(id, ts, chain_id, task_id, type, summary)
 ```
 
 - 迁移使用 GRDB 的 `DatabaseMigrator`。所有进程共用同一个数据库，开启 WAL，并设置 `busy_timeout`。
+- 手动关联只记录会话 ID 与链路 ID，直属主会话。读取时合并到调用树和泳道，不生成任务、事件或方案偏离，不参与委派调度。移出最后一个手动节点时，仅清理手动创建且无任务、无方案的链路及其标题覆盖。
 - 每次写入后调用 `notify_post("app.micod.changed")`。
 - 消息正文只存在于 `message` 表：来自索引的会话由索引器写入，micod 启动的子会话由索引器在会话文件出现后统一写入，Runner 不重复写正文。
 

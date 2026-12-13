@@ -324,6 +324,16 @@ struct TaskStore: Sendable {
                 )
                 """)
         }
+        migrator.registerMigration("manual-chain-links") { db in
+            try db.execute(sql: """
+                ALTER TABLE chain ADD COLUMN manual INTEGER NOT NULL DEFAULT 0;
+                CREATE TABLE manual_link (
+                    session_id TEXT PRIMARY KEY NOT NULL,
+                    chain_id TEXT NOT NULL REFERENCES chain(id)
+                );
+                CREATE INDEX manual_link_chain ON manual_link(chain_id);
+                """)
+        }
         return migrator
     }
 }

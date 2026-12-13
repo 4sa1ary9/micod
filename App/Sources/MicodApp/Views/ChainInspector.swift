@@ -8,8 +8,12 @@ struct ChainInspector: View {
 
     var body: some View {
         if let node = chain.nodes.first(where: { $0.id == model.selectedNodeID }) {
-            NodeInspector(model: model, chain: chain, node: node)
-                .id(node.id)
+            if let session = node.linkedSession {
+                ChainConversation(model: model, sessionID: session.id, showsHeader: true)
+            } else {
+                NodeInspector(model: model, chain: chain, node: node)
+                    .id(node.id)
+            }
         } else if let agent = chain.rootAgent, let id = chain.rootSessionID {
             ChainConversation(model: model, sessionID: "\(agent):\(id)", showsHeader: true)
         } else {
@@ -71,7 +75,7 @@ private struct NodeInspector: View {
             HStack(spacing: 5) {
                 AgentLabel(agent: node.agent, model: model, size: 19)
                     .lineLimit(1)
-                StatusGlyph(status: .task(node.status))
+                StatusGlyph(status: .task(latest.status))
                 Spacer(minLength: 2)
                 if latest.status == .queued || latest.status == .running {
                     Button("取消任务") { cancelTarget = latest }

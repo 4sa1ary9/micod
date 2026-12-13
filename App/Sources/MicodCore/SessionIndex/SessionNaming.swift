@@ -5,7 +5,7 @@ extension TaskStore {
     var namingDirectory: URL { home.appending(path: "naming", directoryHint: .isDirectory) }
 }
 
-public enum TitleTarget: Sendable {
+public enum TitleTarget: Sendable, Equatable {
     case session(String)
     case chain(String)
 
@@ -112,8 +112,8 @@ extension SessionLibrary {
                     item.plan = try String.fetchOne(db, sql: """
                         SELECT title FROM plan WHERE chain_id = ? ORDER BY version DESC LIMIT 1
                         """, arguments: [item.id])
-                    let nodes = Self.groupNodes(tasks: try Self.chainTasks(db, id: item.id),
-                                                plan: try Self.confirmedPlan(db, id: item.id))
+                    let nodes = try Self.chainNodes(db, id: item.id, tasks: Self.chainTasks(db, id: item.id),
+                                                    plan: Self.confirmedPlan(db, id: item.id))
                     item.nodes = nodes.map { "\($0.agent) · \($0.title)" }
                 }
                 return item
@@ -142,7 +142,6 @@ extension SessionLibrary {
         }
         try FileManager.default.createDirectory(at: store.namingDirectory, withIntermediateDirectories: true)
         var count = 0
-        var suggestion: String?
         var providers: [String] = []
         var failures: [String] = []
         for primary in available {
@@ -161,9 +160,8 @@ extension SessionLibrary {
                     errors.append("\(agent.name)：\(error.localizedDescription)")
                     continue
                 }
-                let result = try saveTitles(titles, for: group, target: target)
-                count += result.count
-                suggestion = result.suggestion
+                if let target { return (0, titles[target.id], [agent.name]) }
+                count += try saveTitles(titles, for: group)
                 if !providers.contains(agent.name) { providers.append(agent.name) }
                 break
             }
@@ -174,7 +172,7 @@ extension SessionLibrary {
         if !failures.isEmpty {
             throw MicodError("已保存 \(count) 项。\(failures.joined(separator: "\n"))")
         }
-        return (count, suggestion, providers)
+        return (count, nil, providers)
     }
 
     private func namingPrompt(_ items: [NamingItem]) throws -> String {
@@ -197,20 +195,17 @@ extension SessionLibrary {
         return titles
     }
 
-    private func saveTitles(_ titles: [String: String], for items: [NamingItem], target: TitleTarget?) throws
-        -> (count: Int, suggestion: String?) {
+    private func saveTitles(_ titles: [String: String], for items: [NamingItem]) throws -> Int {
         try store.write { db in
             var count = 0
-            var suggestion: String?
             for item in items {
                 try db.execute(sql: """
                     INSERT INTO title_override(type, id, title, source) VALUES (?, ?, ?, 'generated')
                     ON CONFLICT(type, id) DO UPDATE SET title = excluded.title WHERE source = 'generated'
                     """, arguments: [item.type, item.id, titles[item.id]])
                 count += db.changesCount
-                if db.changesCount == 0, target != nil { suggestion = titles[item.id] }
             }
-            return (count, suggestion)
+            return count
         }
     }
 }

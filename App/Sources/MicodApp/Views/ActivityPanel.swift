@@ -181,7 +181,7 @@ struct ActivityPanel: View {
 
 struct StatusGlyph: View {
     enum Status {
-        case task(TaskStatus), pendingPlan, idle
+        case task(TaskStatus), pendingPlan, idle, linked
 
         static func chain(_ status: ChainStatus) -> Self {
             switch status {
@@ -198,9 +198,10 @@ struct StatusGlyph: View {
         var appearance: (symbol: String, color: Color, name: String, pulses: Bool) {
             switch self {
             case .pendingPlan: ("circle", .orange, "待确认", false)
+            case .linked: ("link", .secondary, "手动关联", false)
             case .idle: ("minus", .secondary, "未开始", false)
             case .task(.queued): ("clock", .secondary, "排队中", false)
-            case .task(.running): ("circle.fill", .blue, "运行中", true)
+            case .task(.running): ("circle.fill", .accentColor, "运行中", true)
             case .task(.done): ("checkmark", .green, "已完成", false)
             case .task(.failed): ("exclamationmark", .red, "失败", false)
             case .task(.canceled): ("xmark.circle", .secondary, "已取消", false)

@@ -69,6 +69,7 @@ final class AppModel {
     private(set) var namingPaused = false
     var renameTarget: TitleTarget?
     var renameText = ""
+    var renameError: String?
     var settingsWorkspaceID: String?
     var hiddenSessions: [Session] = []
     var deletingSession: Session?
@@ -385,7 +386,20 @@ final class AppModel {
         }
     }
 
+    func linkSession(_ id: String, to root: Session?) {
+        guard let library else { return }
+        do {
+            if let root {
+                try library.linkSession(id, to: root)
+            } else {
+                try library.unlinkSession(id)
+            }
+            refresh()
+        } catch { report(error) }
+    }
+
     func beginRename(_ target: TitleTarget, title: String) {
+        renameError = nil
         renameText = title
         renameTarget = target
     }
@@ -394,12 +408,14 @@ final class AppModel {
         guard let library else { return }
         do {
             try library.rename(target, title: renameText)
+            renameTarget = nil
             refresh()
-        } catch { report(error) }
+        } catch { renameError = error.localizedDescription }
     }
 
     func nameTitles(_ target: TitleTarget? = nil, automatic: Bool = false) {
         guard let library, namingProcess == nil else { return }
+        if target != nil { renameError = nil }
         if !automatic, target == nil { namingPaused = false }
         let ordered = namingOrder.compactMap { agents[$0] }
         let process = Runner.Turn()
@@ -413,9 +429,10 @@ final class AppModel {
                     try library.generateTitles(using: ordered, models: models, codexEffort: effort,
                                                target: target, process: process)
                 }.value
-                if let target, let suggestion = result.suggestion {
-                    beginRename(target, title: suggestion)
-                    namingResult = "已提供建议，保留手动标题。"
+                if let target {
+                    guard renameTarget == target else { return }
+                    if let suggestion = result.suggestion { renameText = suggestion }
+                    else { renameError = "找不到要重命名的会话或编排。" }
                 } else if result.count > 0 {
                     namingResult = "\(result.providers.joined(separator: "、")) 已为 \(result.count) 项起名。"
                     refresh()
@@ -423,6 +440,10 @@ final class AppModel {
                     namingResult = "没有待起名的会话或编排。"
                 }
             } catch {
+                if let target {
+                    if renameTarget == target { renameError = error.localizedDescription }
+                    return
+                }
                 namingPaused = true
                 namingResult = error.localizedDescription
                 if !automatic { report(error) }
