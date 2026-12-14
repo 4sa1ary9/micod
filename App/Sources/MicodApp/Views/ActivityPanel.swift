@@ -80,20 +80,20 @@ struct ActivityPanel: View {
                                             .contentShape(Rectangle())
                                     }
                                     .help(chain.title)
-                                    ForEach(tree(chain.tasks)) { row in
+                                    ForEach(chain.nodes, id: \.node.id) { item in
                                         Button {
-                                            showChain(chain.id, taskID: row.task.id)
+                                            showChain(chain.id, taskID: item.node.rounds.last?.id)
                                         } label: {
                                             HStack(spacing: 6) {
-                                                AgentBadge(agent: row.task.agent, model: model, size: 17)
-                                                Text(row.task.title).lineLimit(1)
+                                                AgentBadge(agent: item.node.agent, model: model, size: 17)
+                                                Text(item.node.title).lineLimit(1)
                                                 Spacer(minLength: 0)
-                                                StatusGlyph(status: .task(row.task.status))
+                                                StatusGlyph(status: item.node.status.map { .task($0) } ?? .linked)
                                             }
                                             .contentShape(Rectangle())
                                         }
-                                        .padding(.leading, CGFloat(row.depth) * 13)
-                                        .help(row.task.title)
+                                        .padding(.leading, CGFloat(item.depth) * 13)
+                                        .help(item.node.title)
                                     }
                                 }
                                 .buttonStyle(.plain)
@@ -154,28 +154,6 @@ struct ActivityPanel: View {
             grouped[workspace.id].map { WorkspaceGroup(id: workspace.id, title: workspace.name, chains: $0) }
         }
         return assigned + (grouped[nil].map { [WorkspaceGroup(id: nil, title: "未归类", chains: $0)] } ?? [])
-    }
-
-    private struct TaskRow: Identifiable {
-        let task: ActiveTask
-        let depth: Int
-        var id: String { task.id }
-    }
-
-    private func tree(_ tasks: [ActiveTask]) -> [TaskRow] {
-        let ids = Set(tasks.map(\.id))
-        let children = Dictionary(grouping: tasks) { task -> String? in
-            task.parentID.flatMap { ids.contains($0) ? $0 : nil }
-        }
-        var rows: [TaskRow] = []
-        func appendChildren(of parent: String?, depth: Int) {
-            for task in children[parent] ?? [] {
-                rows.append(TaskRow(task: task, depth: depth))
-                appendChildren(of: task.id, depth: depth + 1)
-            }
-        }
-        appendChildren(of: nil, depth: 0)
-        return rows
     }
 }
 

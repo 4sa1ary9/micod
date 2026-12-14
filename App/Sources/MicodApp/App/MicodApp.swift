@@ -44,7 +44,7 @@ struct MicodApp: App {
             ActivityPanel(model: model)
                 .task { model.start() }
         } label: {
-            let running = model.activeChains.flatMap(\.tasks).filter { $0.status == .running }.count
+            let running = model.activeChains.flatMap(\.nodes).filter { $0.node.status == .running }.count
             let count = showRunningTaskCount ? running : 0
             Image(nsImage: StatusItemIcon.make(running: count, pending: !model.pendingPlans.isEmpty))
                 .renderingMode(model.pendingPlans.isEmpty ? .template : .original)

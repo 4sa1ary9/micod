@@ -306,7 +306,7 @@ private struct IndexSettings: View {
     }
 
     private var rows: [Row] {
-        AppModel.agentIDs.map { Row(id: $0, status: model.statuses[$0]) }
+        model.sources.agentIDs.map { Row(id: $0, status: model.statuses[$0]) }
     }
 
     var body: some View {

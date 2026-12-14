@@ -662,8 +662,7 @@ private struct UserMessageBubble: View {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(message.text, forType: .string)
         }.help("复制消息")
-        if message.seq >= 0, draft != nil, model.resumeBlocked(session) == nil,
-           model.terminals[session.id]?.isRunning != true {
+        if message.seq >= 0, draft != nil, model.sendBlocked(session) == nil {
             Button("编辑后重发", systemImage: "pencil") {
                 prepare(destination, text: message.text)
             }.help("编辑后重发 · \(destination.description)")

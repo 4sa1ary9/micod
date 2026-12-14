@@ -315,16 +315,16 @@ private struct RegistrationSheet: View {
             do {
                 result = try await Task.detached {
                     if !removing && !FileManager.default.isExecutableFile(atPath: AgentSetup.helper.path) {
-                        throw SetupError(message: "应用包中找不到 micod 命令行工具。")
+                        throw MicodError("应用包中找不到 micod 命令行工具。")
                     }
                     let registration = try AgentSetup.detectMCP(id, executable: command.executable)
                     switch registration {
                     case .registered where removing, .unregistered where !removing:
                         return try command.run(timeout: 30)
                     case let .failed(message):
-                        throw SetupError(message: message)
+                        throw MicodError(message)
                     default:
-                        throw SetupError(message: "MCP 注册状态已变化，请重新打开确认窗口。")
+                        throw MicodError("MCP 注册状态已变化，请重新打开确认窗口。")
                     }
                 }.value
                 await finished()

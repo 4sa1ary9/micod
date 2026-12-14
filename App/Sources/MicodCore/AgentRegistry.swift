@@ -16,9 +16,8 @@ public struct AgentDefinition: Decodable, Sendable {
     public fileprivate(set) var cliOnly: Bool?
     public fileprivate(set) var mcp: [String]?
     public fileprivate(set) var mcpEnv: [String: String]?
-    public let history: String?
-    public let icon: String?
-    public let color: String?
+    public fileprivate(set) var icon: String?
+    public fileprivate(set) var color: String?
     public fileprivate(set) var effort: [String]?
     fileprivate var configuredModels: [String]?
     public var models: [String] { configuredModels ?? [] }
@@ -27,18 +26,8 @@ public struct AgentDefinition: Decodable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, executable, enabled, unavailableReason, output, start, resume, permission
-        case terminalResume, delete, deleteChildren, cliOnly, mcp, mcpEnv, history, icon, color, effort
+        case terminalResume, delete, deleteChildren, cliOnly, mcp, mcpEnv, icon, color, effort
         case configuredModels = "models"
-    }
-
-    public static func defaultAppearance(for id: String) -> (icon: String, color: String?) {
-        switch id {
-        case "claude": ("asterisk", "#D97757")
-        case "codex": ("chevron.left.forwardslash.chevron.right", "#5B5BD6")
-        case "opencode": ("curlybraces", "#0E9F9A")
-        case "agy": ("paperplane", "#4285F4")
-        default: ("circle", nil)
-        }
     }
 
     func arguments(cwd: String, sessionID: String?, permission mode: String, model: String?, effort value: String? = nil,
@@ -89,6 +78,27 @@ public struct AgentDefinition: Decodable, Sendable {
             throw MicodError("找不到可执行文件 \(executable)（Agent \(id)）")
         }
         return URL(fileURLWithPath: path)
+    }
+
+    /// 运行一次 Agent 自己的短命令，合并 stdout 与 stderr；退出码非 0 时以 failure 开头抛出。
+    func run(_ arguments: [String], cwd: String? = nil, environment: [String: String], failure: String) throws -> String {
+        let process = Process()
+        process.executableURL = try executableURL()
+        process.arguments = arguments
+        process.environment = environment
+        if let cwd { process.currentDirectoryURL = URL(fileURLWithPath: cwd) }
+        process.standardInput = FileHandle.nullDevice
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let data = try output.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
+        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard process.terminationStatus == 0 else {
+            throw MicodError("\(failure)（退出码 \(process.terminationStatus)）\n\(text.suffix(2000))")
+        }
+        return text
     }
 }
 
@@ -156,6 +166,8 @@ public struct AgentRegistry: Sendable {
             entries[i].cliOnly = entries[i].cliOnly ?? match.cliOnly
             entries[i].mcp = entries[i].mcp ?? match.mcp
             entries[i].mcpEnv = entries[i].mcpEnv ?? match.mcpEnv
+            entries[i].icon = entries[i].icon ?? match.icon
+            entries[i].color = entries[i].color ?? match.color
         }
         agents = entries
     }
@@ -199,7 +211,7 @@ public struct AgentRegistry: Sendable {
         "start": ["-p", "--output-format", "stream-json", "--verbose", "{permission}", "{model?:--model}"],
         "resume": ["-p", "--output-format", "stream-json", "--verbose", "{permission}", "{model?:--model}", "--resume", "{session_id}"],
         "permission": {"full": ["--permission-mode", "bypassPermissions"], "auto": ["--permission-mode", "auto"]},
-        "terminal_resume": ["--resume", "{session_id}"], "history": "claude",
+        "terminal_resume": ["--resume", "{session_id}"],
         "delete": ["{trash}"], "delete_children": true,
         "mcp": ["--mcp-config", "{\"mcpServers\":{\"micod\":{\"command\":\"{micod}\",\"args\":[\"mcp\"]}}}",
                 "--append-system-prompt-file", "{instructions_file}"]
@@ -212,7 +224,7 @@ public struct AgentRegistry: Sendable {
         "start": ["exec", "--json", "--skip-git-repo-check", "-C", "{cwd}", "{permission}", "{model?:-m}", "-"],
         "resume": ["exec", "resume", "{session_id}", "--json", "--skip-git-repo-check", "{permission}", "{model?:-m}", "-"],
         "permission": {"full": ["--dangerously-bypass-approvals-and-sandbox"], "auto": ["--approve-for-me"]},
-        "terminal_resume": ["resume", "{session_id}"], "history": "codex",
+        "terminal_resume": ["resume", "{session_id}"],
         "delete": ["delete", "--force", "{session_id}"],
         "mcp": ["-c", "mcp_servers.micod.command=\"{micod}\"", "-c", "mcp_servers.micod.args=[\"mcp\"]",
                 "-c", "developer_instructions=\"{instructions}\""]
@@ -225,7 +237,7 @@ public struct AgentRegistry: Sendable {
         "start": ["run", "--standalone", "--format", "json", "{permission}", "{model?:-m}"],
         "resume": ["run", "--standalone", "--format", "json", "{permission}", "{model?:-m}", "--session", "{session_id}"],
         "permission": {"full": ["--auto"], "auto": ["--auto"]},
-        "terminal_resume": ["--session", "{session_id}"], "history": "opencode",
+        "terminal_resume": ["--session", "{session_id}"],
         "delete": ["session", "delete", "{session_id}"], "delete_children": true,
         "mcp_env": {"OPENCODE_CONFIG_CONTENT": "{\"mcp\":{\"servers\":{\"micod\":{\"type\":\"local\",\"command\":[\"{micod}\",\"mcp\"]}}},\"instructions\":[\"{instructions_file}\"]}"}
       },
@@ -237,7 +249,7 @@ public struct AgentRegistry: Sendable {
         "start": ["-p", "--output-format", "stream-json", "{permission}", "{model?:--model}"],
         "resume": ["-p", "--output-format", "stream-json", "{permission}", "{model?:--model}", "--conversation", "{session_id}"],
         "permission": {"full": ["--dangerously-skip-permissions"], "auto": ["--mode", "auto"]},
-        "terminal_resume": ["--conversation", "{session_id}"], "history": "agy",
+        "terminal_resume": ["--conversation", "{session_id}"],
         "delete": ["conversations", "clean", "{session_id}", "--yes"], "cli_only": true
       }
     ]

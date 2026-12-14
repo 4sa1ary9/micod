@@ -35,6 +35,19 @@ public struct SessionSources: Sendable {
         self.antigravityDesktop = antigravityDesktop
         self.antigravityCLI = antigravityCLI
     }
+
+    /// 参与索引的 Agent、原生存储位置和读取器，顺序即同步和设置页的顺序。
+    var readers: [(agent: String, paths: [URL], read: (inout AgentSessionSync) throws -> Void)] {
+        [("claude", [claudeProjects, claudeDesktop], readClaude), ("codex", [codexState, codexSessions], readCodex),
+         ("opencode", [openCode], readOpenCode), ("agy", [antigravityDesktop, antigravityCLI], readAntigravity)]
+    }
+
+    public var agentIDs: [String] { readers.map(\.agent) }
+
+    /// 本机存在原生存储的 Agent。
+    public func installedAgents() -> Set<String> {
+        Set(readers.filter { $0.paths.contains { FileManager.default.fileExists(atPath: $0.path) } }.map(\.agent))
+    }
 }
 
 public struct SessionIndexer: Sendable {
@@ -56,12 +69,8 @@ public struct SessionIndexer: Sendable {
             // micod 派出的子会话 → 链路节点标题。
             let launched = try store.pool.read(SessionLibrary.launchedSessionTitles)
             let previous = try Dictionary(uniqueKeysWithValues: library.indexStatus().map { ($0.agent, $0) })
-            let readers: [(String, (inout AgentSessionSync) throws -> Void)] = [
-                ("claude", sources.readClaude), ("codex", sources.readCodex),
-                ("opencode", sources.readOpenCode), ("agy", sources.readAntigravity),
-            ]
             var summaries: [SessionIndexSummary] = []
-            for (agent, read) in readers where agentID == nil || agent == agentID {
+            for (agent, _, read) in sources.readers where agentID == nil || agent == agentID {
                 var run = try AgentSessionSync(agent: agent, store: store, matcher: matcher, launched: launched, full: full)
                 defer { changed = changed || run.updated > 0 || run.removed > 0 }
                 try read(&run)

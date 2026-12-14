@@ -10,18 +10,14 @@ public struct ChainSummary: Identifiable, Sendable {
     public let title: String
     public let workspaceID: String?
     public let createdAt: Date
-    public let updatedAt: Date
     public let status: ChainStatus
-    public let taskCount: Int
 
     fileprivate init(session: Session) {
         id = session.id
         title = session.title
         workspaceID = session.workspaceID
         createdAt = Date(timeIntervalSince1970: session.startedAt)
-        updatedAt = Date(timeIntervalSince1970: session.updatedAt)
         status = .idle
-        taskCount = 0
     }
 
     fileprivate init(_ row: Row) {
@@ -29,9 +25,7 @@ public struct ChainSummary: Identifiable, Sendable {
         title = row["title"]
         workspaceID = row["workspace_id"]
         createdAt = row["created_at"]
-        updatedAt = row["updated_at"]
         status = row["chain_status"]
-        taskCount = row["task_count"]
     }
 }
 
@@ -68,9 +62,7 @@ public struct ChainDetail: Sendable {
     public let summary: ChainSummary
     public let rootSessionID: String?
     public let rootAgent: String?
-    public let cwd: String
     public let tasks: [TaskRecord]
-    public let confirmedPlan: [PlanNode]
     public let pendingPlanID: String?
     public let concurrency: [ChainConcurrency]
     public let nodes: [ChainNode]
@@ -82,27 +74,12 @@ public struct ChainDetail: Sendable {
 }
 
 extension SessionLibrary {
-    public func chains(workspaceID: String? = nil, unassignedOnly: Bool = false) throws -> [ChainSummary] {
-        var sql = Self.chainSummariesSQL
-        var arguments = StatementArguments()
-        if unassignedOnly {
-            sql += " WHERE c.workspace_id IS NULL"
-        } else if let workspaceID {
-            sql += " WHERE c.workspace_id = ?"
-            arguments += [workspaceID]
-        }
-        return try store.pool.read {
-            try Row.fetchAll($0, sql: sql + " ORDER BY c.updated_at DESC, c.rowid DESC", arguments: arguments)
-                .map(ChainSummary.init)
-        }
-    }
-
     public func sessionChart(for group: SessionGroup) throws -> ChainDetail? {
         if let id = group.chainID { return try chainDetail(id: id) }
         guard !group.root.children.isEmpty else { return nil }
         let root = group.root.session
         return ChainDetail(summary: ChainSummary(session: root), rootSessionID: root.nativeID,
-                           rootAgent: root.agent, cwd: root.cwd, tasks: [], confirmedPlan: [], pendingPlanID: nil,
+                           rootAgent: root.agent, tasks: [], pendingPlanID: nil,
                            concurrency: [], nodes: [], placeholders: [], taskNodeTitles: [:],
                            logDirectory: store.home.appending(path: "logs"), nativeOnly: true)
     }
@@ -113,7 +90,7 @@ extension SessionLibrary {
             else { return nil }
             let tasks = try Self.chainTasks(db, id: id)
             let plan = try Self.confirmedPlan(db, id: id)
-            let nodes = try Self.chainNodes(db, id: id, tasks: tasks, plan: plan)
+            let nodes = try Self.chainNodes(db, id: id)
             let pending = try String.fetchOne(db, sql: """
                 SELECT id FROM plan WHERE chain_id = ? AND status = 'pending' ORDER BY version DESC LIMIT 1
                 """, arguments: [id])
@@ -143,8 +120,7 @@ extension SessionLibrary {
             }
             let usedKeys = Set(tasks.compactMap(\.planNode))
             return ChainDetail(summary: ChainSummary(row), rootSessionID: row["root_session_id"],
-                               rootAgent: row["root_agent"], cwd: row["cwd"], tasks: tasks,
-                               confirmedPlan: plan, pendingPlanID: pending, concurrency: concurrency,
+                               rootAgent: row["root_agent"], tasks: tasks, pendingPlanID: pending, concurrency: concurrency,
                                nodes: nodes, placeholders: plan.filter { !usedKeys.contains($0.key) },
                                taskNodeTitles: titles, logDirectory: store.home.appending(path: "logs"), nativeOnly: false)
         }
@@ -160,13 +136,12 @@ extension SessionLibrary {
             SELECT rowid AS ordinal, chain_id, status, ended_at FROM task
             WHERE child_session_id IS NULL OR agent || ':' || child_session_id NOT IN (\(excludedSessionsSQL))
         ), activity AS (
-            SELECT chain_id, count(*) AS task_count, max(status = 'running') AS running, max(status = 'queued') AS queued
+            SELECT chain_id, max(status = 'running') AS running, max(status = 'queued') AS queued
             FROM visible_tasks GROUP BY chain_id
         ), pending AS (
             SELECT DISTINCT chain_id FROM plan WHERE status = 'pending'
         )
-        SELECT c.*, coalesce(a.task_count, 0) AS task_count,
-            p.chain_id IS NOT NULL AS has_pending_plan, finished.status AS last_finished_status,
+        SELECT c.*, p.chain_id IS NOT NULL AS has_pending_plan, finished.status AS last_finished_status,
             CASE
                 WHEN a.running THEN 'running'
                 WHEN a.queued THEN 'queued'
@@ -207,13 +182,13 @@ extension SessionLibrary {
         return titles
     }
 
-    static func chainNodes(_ db: Database, id: String, tasks: [TaskRecord], plan: [PlanNode]) throws -> [ChainNode] {
+    static func chainNodes(_ db: Database, id: String) throws -> [ChainNode] {
         let linked = try Row.fetchAll(db, sql: """
             SELECT s.* FROM manual_link l JOIN visible_session s ON s.id = l.session_id
             WHERE l.chain_id = ? ORDER BY s.started_at, s.id
             """, arguments: [id]).map(Session.init)
         let excluded = try Set(String.fetchAll(db, sql: excludedSessionsSQL))
-        var visible = groupNodes(tasks: tasks, plan: plan)
+        var visible = try groupNodes(tasks: chainTasks(db, id: id), plan: confirmedPlan(db, id: id))
         // 保留原有的节点次序，隐藏节点的下级委派接到它原来的位置。
         for node in visible where node.sessionID.map(excluded.contains) == true {
             guard let index = visible.firstIndex(where: { $0.id == node.id }) else { continue }
@@ -227,6 +202,15 @@ extension SessionLibrary {
             ChainNode(id: $0.id, parentID: nil, agent: $0.agent, title: $0.title,
                       rounds: [], deviation: nil, linkedSession: $0)
         }
+    }
+
+    /// 按调用树深度优先展平，depth 从 0 开始。
+    static func callTree(_ nodes: [ChainNode]) -> [(node: ChainNode, depth: Int)] {
+        let children = Dictionary(grouping: nodes, by: \.parentID)
+        func walk(_ parent: String?, depth: Int) -> [(node: ChainNode, depth: Int)] {
+            (children[parent] ?? []).flatMap { [(node: $0, depth: depth)] + walk($0.id, depth: depth + 1) }
+        }
+        return walk(nil, depth: 0)
     }
 
     static func groupNodes(tasks: [TaskRecord], plan: [PlanNode]) -> [ChainNode] {

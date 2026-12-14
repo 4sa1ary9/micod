@@ -2,11 +2,6 @@ import Darwin
 import Foundation
 import MicodCore
 
-struct SetupError: LocalizedError {
-    let message: String
-    var errorDescription: String? { message }
-}
-
 struct SetupCommand: Sendable {
     let executable: URL
     let arguments: [String]
@@ -30,7 +25,7 @@ struct SetupCommand: Sendable {
         let outputURL = FileManager.default.temporaryDirectory.appending(path: "micod-command-\(UUID())")
         guard FileManager.default.createFile(atPath: outputURL.path, contents: nil,
                                               attributes: [.posixPermissions: 0o600]) else {
-            throw SetupError(message: "无法创建命令输出文件。")
+            throw MicodError("无法创建命令输出文件。")
         }
         defer { try? FileManager.default.removeItem(at: outputURL) }
         let output = try FileHandle(forWritingTo: outputURL)
@@ -174,12 +169,12 @@ enum CommandLineInstall {
     static func install() throws {
         switch status() {
         case .installed: return
-        case .occupied: throw SetupError(message: "已有其他文件使用 \(link.path)。")
+        case .occupied: throw MicodError("已有其他文件使用 \(link.path)。")
         case .available: break
         }
         let files = FileManager.default
         guard files.isExecutableFile(atPath: AgentSetup.helper.path) else {
-            throw SetupError(message: "应用包中找不到 micod 命令行工具。")
+            throw MicodError("应用包中找不到 micod 命令行工具。")
         }
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         try files.createSymbolicLink(at: link, withDestinationURL: AgentSetup.helper)
@@ -189,7 +184,7 @@ enum CommandLineInstall {
         let result = try SetupCommand(executable: URL(fileURLWithPath: "/bin/zsh"),
                                       arguments: ["-lc", #"print -r -- "$PATH""#]).run(timeout: 5, includeErrors: false)
         guard !result.timedOut, result.exitCode == 0 else {
-            throw SetupError(message: "无法读取登录 Shell 的 PATH。")
+            throw MicodError("无法读取登录 Shell 的 PATH。")
         }
         return result.output.split(whereSeparator: \.isNewline).last?.split(separator: ":").contains {
             URL(fileURLWithPath: String($0)).resolvingSymlinksInPath().path == directory.resolvingSymlinksInPath().path

@@ -86,25 +86,6 @@ public struct SessionLibrary: Sendable {
         }
     }
 
-    /// Pass nil for all workspaces or set unassignedOnly to list sessions with no workspace.
-    public func sessions(
-        workspaceID: String? = nil, agent: String? = nil, unassignedOnly: Bool = false
-    ) throws -> [Session] {
-        var sql = "SELECT * FROM visible_session WHERE parent_session_id IS NULL"
-        var arguments = StatementArguments()
-        if unassignedOnly {
-            sql += " AND workspace_id IS NULL"
-        } else if let workspaceID {
-            sql += " AND workspace_id = ?"
-            arguments += [workspaceID]
-        }
-        if let agent {
-            sql += " AND agent = ?"
-            arguments += [agent]
-        }
-        return try fetchSessions(sql + " ORDER BY updated_at DESC, id", arguments: arguments)
-    }
-
     public func childSessions(of sessionID: String) throws -> [Session] {
         try fetchSessions("SELECT * FROM visible_session WHERE parent_session_id = ? ORDER BY updated_at DESC, id",
                           arguments: [sessionID])

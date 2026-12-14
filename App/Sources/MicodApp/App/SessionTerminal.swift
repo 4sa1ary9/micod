@@ -13,11 +13,11 @@ final class SessionTerminal: NSObject, @preconcurrency LocalProcessTerminalViewD
 
     init(session: Session, agent: AgentDefinition, onExit: @escaping (Int32?) -> Void) throws {
         self.onExit = onExit
-        let command = try TerminalLauncher.command(for: session, using: agent)
+        let command = TerminalLauncher.command(for: session, using: agent)
         var environment = ProcessInfo.processInfo.environment
         let shell = environment["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
         guard FileManager.default.isExecutableFile(atPath: shell) else {
-            throw TerminalLauncher.LaunchError(message: "无法执行登录 Shell：\(shell)")
+            throw MicodError("无法执行登录 Shell：\(shell)")
         }
         environment["TERM"] = "xterm-256color"
         environment["COLORTERM"] = "truecolor"
@@ -32,7 +32,7 @@ final class SessionTerminal: NSObject, @preconcurrency LocalProcessTerminalViewD
         view.startProcess(executable: shell, args: ["-lic", "exec " + command],
                           environment: environment.map { "\($0.key)=\($0.value)" }, currentDirectory: cwd)
         guard view.process.shellPid > 0 else {
-            throw TerminalLauncher.LaunchError(message: "无法启动内置终端。")
+            throw MicodError("无法启动内置终端。")
         }
     }
 

@@ -134,7 +134,7 @@ struct AgentBadge: View {
                     .resizable()
                     .scaledToFit()
             } else {
-                let symbol = model.agents[agent]?.icon ?? AgentDefinition.defaultAppearance(for: agent).icon
+                let symbol = model.agents[agent]?.icon ?? "circle"
                 Image(systemName: symbol)
                     .font(.system(size: size * 0.8, weight: .medium))
                     .foregroundStyle(Self.tint(for: agent, model: model))
@@ -145,7 +145,7 @@ struct AgentBadge: View {
     }
 
     static func tint(for agent: String, model: AppModel) -> Color {
-        color(model.agents[agent]?.color) ?? color(AgentDefinition.defaultAppearance(for: agent).color) ?? .secondary
+        color(model.agents[agent]?.color) ?? .secondary
     }
 
     private static func color(_ hex: String?) -> Color? {

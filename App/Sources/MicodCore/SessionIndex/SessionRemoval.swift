@@ -42,19 +42,6 @@ extension AgentDefinition {
         guard delete.contains("{session_id}"), !session.nativeID.isEmpty, !session.nativeID.hasPrefix("-") else {
             throw MicodError("删除命令或会话 ID 无效")
         }
-        let process = Process()
-        process.executableURL = try executableURL()
-        process.arguments = delete.map { $0 == "{session_id}" ? session.nativeID : $0 }
-        process.environment = environment
-        process.standardInput = FileHandle.nullDevice
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = output
-        try process.run()
-        let data = try output.fileHandleForReading.readToEnd() ?? Data()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw MicodError("删除失败（退出码 \(process.terminationStatus)）\n\(String(decoding: data, as: UTF8.self))")
-        }
+        _ = try run(delete.map { $0 == "{session_id}" ? session.nativeID : $0 }, environment: environment, failure: "删除失败")
     }
 }

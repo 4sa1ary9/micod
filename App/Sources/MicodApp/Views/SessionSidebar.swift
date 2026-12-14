@@ -955,16 +955,6 @@ private struct SubagentButton: View {
     }
 }
 
-private struct TitleActions: View {
-    let model: AppModel
-    let target: TitleTarget
-    let title: String
-
-    var body: some View {
-        Button("重命名…", systemImage: "pencil") { model.beginRename(target, title: title) }
-    }
-}
-
 struct ChainActions: View {
     let model: AppModel
     let chainID: String
@@ -979,7 +969,7 @@ struct ChainActions: View {
                 Button("进入全尺寸链路视图", systemImage: "arrow.up.left.and.arrow.down.right") { model.openChain(id: chainID) }
             }
             Divider()
-            TitleActions(model: model, target: .chain(chainID), title: group.title)
+            Button("重命名…", systemImage: "pencil") { model.beginRename(.chain(chainID), title: group.title) }
         }
     }
 }
@@ -1001,7 +991,7 @@ struct SessionActions: View {
         if model.showingChain || model.sessionID != session.id {
             Button("打开会话", systemImage: "bubble.left") { model.openSession(session.id) }
         }
-        TitleActions(model: model, target: .session(session.id), title: session.title)
+        Button("重命名…", systemImage: "pencil") { model.beginRename(.session(session.id), title: session.title) }
         if group.delegated.contains(where: { $0.status == nil && $0.node?.id == session.id }) {
             Button("移出编排", systemImage: "minus.circle") { model.linkSession(session.id, to: nil) }
         }

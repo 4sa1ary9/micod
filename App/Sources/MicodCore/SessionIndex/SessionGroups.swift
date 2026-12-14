@@ -76,7 +76,7 @@ extension SessionLibrary {
                 guard byID[rootID] != nil, roots[rootID] == nil else { continue }
                 let id: String = row["id"]
                 roots[rootID] = row
-                let nodes = try Self.chainNodes(db, id: id, tasks: Self.chainTasks(db, id: id), plan: Self.confirmedPlan(db, id: id))
+                let nodes = try Self.chainNodes(db, id: id)
                 chains[rootID] = nodes
                 members.formUnion(nodes.compactMap(\.sessionID))
             }
@@ -92,19 +92,13 @@ extension SessionLibrary {
             for session in sessions where (session.parentSessionID == nil || roots[session.id] != nil) && !members.contains(session.id) {
                 let root = node(session)
                 let chain = roots[session.id]
-                let tasks = Dictionary(grouping: chains[session.id] ?? [], by: \.parentID)
-                var delegated: [SessionGroup.Delegated] = []
-                func appendTasks(parent: String?, depth: Int) {
-                    for task in tasks[parent] ?? [] {
-                        let child = task.sessionID.flatMap { byID[$0] }.map(node)
-                        let time = task.rounds.last.map { ($0.endedAt ?? $0.startedAt ?? $0.createdAt).timeIntervalSince1970 } ?? 0
-                        delegated.append(.init(id: task.id, agent: task.agent, title: child?.session.title ?? task.title,
-                                               depth: depth, status: task.status, node: child,
-                                               updatedAt: max(time, child?.updatedAt ?? 0)))
-                        appendTasks(parent: task.id, depth: depth + 1)
-                    }
+                let delegated = Self.callTree(chains[session.id] ?? []).map { task, depth in
+                    let child = task.sessionID.flatMap { byID[$0] }.map(node)
+                    let time = task.rounds.last.map { ($0.endedAt ?? $0.startedAt ?? $0.createdAt).timeIntervalSince1970 } ?? 0
+                    return SessionGroup.Delegated(id: task.id, agent: task.agent, title: child?.session.title ?? task.title,
+                                                  depth: depth + 1, status: task.status, node: child,
+                                                  updatedAt: max(time, child?.updatedAt ?? 0))
                 }
-                appendTasks(parent: nil, depth: 1)
                 let updated = max(root.updatedAt, delegated.map(\.updatedAt).max() ?? 0,
                                   (chain?["updated_at"] as Date?)?.timeIntervalSince1970 ?? 0)
                 groups.append(SessionGroup(root: root, delegated: delegated, updatedAt: updated,

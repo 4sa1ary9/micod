@@ -14,8 +14,8 @@ struct ChainInspector: View {
                 NodeInspector(model: model, chain: chain, node: node)
                     .id(node.id)
             }
-        } else if let agent = chain.rootAgent, let id = chain.rootSessionID {
-            ChainConversation(model: model, sessionID: "\(agent):\(id)", showsHeader: true)
+        } else if let id = chain.sessionID(for: nil) {
+            ChainConversation(model: model, sessionID: id, showsHeader: true)
         } else {
             ContentUnavailableView("正在同步", systemImage: "arrow.clockwise")
         }

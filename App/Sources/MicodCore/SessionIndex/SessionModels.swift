@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 
-public struct Workspace: Sendable, Identifiable {
+public struct Workspace: Sendable, Identifiable, Equatable {
     public let id: String
     public let name: String
     public let roots: [String]

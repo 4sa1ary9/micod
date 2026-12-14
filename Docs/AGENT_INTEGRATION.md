@@ -22,15 +22,14 @@
     "full": ["--dangerously-bypass-approvals-and-sandbox"],
     "auto": ["--approve-for-me"]
   },
-  "terminal_resume": ["resume", "{session_id}"],
-  "history": "codex"
+  "terminal_resume": ["resume", "{session_id}"]
 }
 ```
 
 - `enabled` 为 `false` 的 Agent 不出现在 `list_agents` 中。`unavailable_reason` 不为空时，Agent 仍会列出但标为不可用，`delegate` 会直接返回这个原因；用于额度暂时用完等情况，在设置中切换。Antigravity 默认填“当前无额度”。
 - `output` 指定输出解析器，由代码内置，目前有四个：`claude-stream-json`、`codex-jsonl`、`opencode-json`、`agy-stream-json`。新 Agent 可以复用已有的解析器；如果输出格式不同，就需要新增一个解析器（这是唯一需要改代码的情况）。
 - `delete` 是删除命令的参数模板。Codex 用 `delete --force <id>`，OpenCode 用 `session delete <id>` 并删除子会话，Antigravity 仅对 CLI 存储用 `conversations clean <id> --yes`。Claude Code 的 `{trash}` 将主文件和同名目录或单个子代理的 JSONL 与元数据移到废纸篓。仅在用户确认后执行，成功后同步对应来源。
-- `history` 指定会话索引器，可以为空，为空表示不归集历史会话。
+- 会话索引器按 Agent ID 内置（Claude Code、Codex、OpenCode、Antigravity 各一个，见 §4），不由登记表配置。
 - `mcp` 和 `mcp_env` 是 micod 启动 Agent 时临时挂上 micod MCP 的参数和环境变量模板，见 §3。
 - 占位符：`{cwd}`、`{session_id}`、`{permission}`（展开为当前权限模式对应的参数）、`{model?:-m}`（指定了模型才展开成 `-m <model>`）。任务内容一律写入标准输入后关闭；Codex 模板里的 `-` 是字面量，表示从标准输入读。
 - 可执行文件的查找顺序：登记表中的绝对路径 → 用户登录 shell 的 `PATH`（从 `zsh -lc 'command -v …'` 取得）。

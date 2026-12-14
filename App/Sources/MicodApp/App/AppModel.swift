@@ -15,8 +15,6 @@ final class AppModel {
         let request = UUID()
     }
 
-    static let agentIDs = ["claude", "codex", "opencode", "agy"]
-
     private(set) var agents: [String: AgentDefinition] = [:]
     private(set) var registeredAgents: [AgentDefinition] = []
     private(set) var pendingPlans: [PendingPlan] = []
@@ -87,7 +85,7 @@ final class AppModel {
     var isSearching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var showingChain: Bool { chainID != nil }
 
-    @ObservationIgnored private let sources = SessionSources()
+    @ObservationIgnored let sources = SessionSources()
     @ObservationIgnored private var library: SessionLibrary?
     @ObservationIgnored private var delegation: Delegation?
     @ObservationIgnored private var watcher: SessionWatcher?
@@ -135,9 +133,7 @@ final class AppModel {
     }
 
     func delegated(_ session: Session) -> Bool {
-        activeChains.contains { chain in
-            chain.tasks.contains { $0.status == .running && $0.agent == session.agent && $0.childSessionID == session.nativeID }
-        }
+        activeChains.contains { $0.nodes.contains { $0.node.status == .running && $0.node.sessionID == session.id } }
     }
 
     func resumeBlocked(_ session: Session) -> String? {
@@ -153,6 +149,12 @@ final class AppModel {
             return "工作目录已不存在或无法访问：\(session.cwd)"
         }
         return nil
+    }
+
+    /// 发送消息和改写历史还要求内置终端已退出；打开终端只需 resumeBlocked。
+    func sendBlocked(_ session: Session) -> String? {
+        resumeBlocked(session)
+            ?? (terminals[session.id]?.isRunning == true ? "请在内置终端点击「返回对话」，待终端退出后再发送消息。" : nil)
     }
 
     func resume(_ session: Session, system: Bool = false) {
@@ -580,15 +582,8 @@ final class AppModel {
         refreshTask = Task {
             do {
                 let (workspaces, statuses, installed, groups, hidden) = try await Task.detached(priority: .userInitiated) {
-                    let paths = [
-                        "claude": [sources.claudeProjects], "codex": [sources.codexState],
-                        "opencode": [sources.openCode], "agy": [sources.antigravityDesktop, sources.antigravityCLI],
-                    ]
-                    let installed = Set(paths.compactMap { id, urls in
-                        urls.contains { FileManager.default.fileExists(atPath: $0.path) } ? id : nil
-                    })
-                    return (try library.workspaces(), try library.indexStatus(), installed, try library.sessionGroups(),
-                            try library.hiddenSessions())
+                    (try library.workspaces(), try library.indexStatus(), sources.installedAgents(), try library.sessionGroups(),
+                     try library.hiddenSessions())
                 }.value
                 guard !Task.isCancelled else { return }
                 self.statuses = Dictionary(uniqueKeysWithValues: statuses.map { ($0.agent, $0) })
@@ -643,12 +638,7 @@ final class AppModel {
     }
 
     private func applyWorkspaces(_ workspaces: [Workspace]) {
-        if !self.workspaces.elementsEqual(workspaces, by: {
-            $0.id == $1.id && $0.name == $1.name && $0.roots == $1.roots
-                && $0.gitRemotes == $1.gitRemotes && $0.createdAt == $1.createdAt
-        }) {
-            self.workspaces = workspaces
-        }
+        if self.workspaces != workspaces { self.workspaces = workspaces }
     }
 
     private func loadChain() {

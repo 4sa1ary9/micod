@@ -23,22 +23,9 @@ extension AgentDefinition {
               let checkpoint = message.checkpointID, UUID(uuidString: checkpoint) != nil else {
             throw MicodError("此消息没有可用的 Claude 文件检查点")
         }
-        let process = Process()
-        process.executableURL = try executableURL()
-        process.currentDirectoryURL = URL(fileURLWithPath: session.cwd)
-        process.environment = environment.merging(["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "1"]) { _, value in value }
-        process.arguments = ["-p", "--resume", session.nativeID, "--rewind-files", checkpoint]
-        process.standardInput = FileHandle.nullDevice
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = output
-        try process.run()
-        let data = try output.fileHandleForReading.readToEnd() ?? Data()
-        process.waitUntilExit()
-        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard process.terminationStatus == 0 else {
-            throw MicodError("恢复文件失败（退出码 \(process.terminationStatus)）\n\(text.suffix(2000))")
-        }
+        let text = try run(["-p", "--resume", session.nativeID, "--rewind-files", checkpoint], cwd: session.cwd,
+                           environment: environment.merging(["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "1"]) { _, value in value },
+                           failure: "恢复文件失败")
         return text.isEmpty ? "Claude 已执行文件恢复，请检查工作区。" : text
     }
 

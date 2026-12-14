@@ -64,10 +64,10 @@ private let implementation = PlanNode(key: "implementation", title: "实现", ag
     let chains = try library.activeChains()
     #expect(chains.map(\.id) == [plan.chainID])
     let chain = try #require(chains.first)
-    #expect(chain.tasks.map(\.id) == [parentID, childID])
-    #expect(chain.tasks.map(\.status) == [.done, .queued])
-    #expect(chain.tasks.map(\.title) == ["实现", "核对结果"])
-    #expect(chain.tasks.last?.parentID == parentID)
+    #expect(chain.nodes.map(\.node.id) == [parentID, childID])
+    #expect(chain.nodes.map(\.node.status) == [.done, .queued])
+    #expect(chain.nodes.map(\.node.title) == ["实现", "核对结果"])
+    #expect(chain.nodes.map(\.depth) == [0, 1])
     try await store.pool.write { db in
         try db.execute(sql: "UPDATE task SET status = 'done' WHERE id = ?", arguments: [childID])
     }

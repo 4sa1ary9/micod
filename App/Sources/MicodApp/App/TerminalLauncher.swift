@@ -3,12 +3,8 @@ import MicodCore
 
 @MainActor
 enum TerminalLauncher {
-    static func command(for session: Session, using agent: AgentDefinition) throws -> String {
-        let cwd = session.cwd
-        var directory: ObjCBool = false
-        guard !cwd.isEmpty, FileManager.default.fileExists(atPath: cwd, isDirectory: &directory), directory.boolValue else {
-            throw LaunchError(message: "原工作目录已不存在：\(cwd.isEmpty ? "（空路径）" : cwd)")
-        }
+    /// 调用方先经 AppModel.resumeBlocked 确认工作目录存在。
+    static func command(for session: Session, using agent: AgentDefinition) -> String {
         let args = [agent.executable] + agent.terminalResume.map {
             $0.replacingOccurrences(of: "{session_id}", with: session.nativeID)
         }
@@ -16,14 +12,14 @@ enum TerminalLauncher {
     }
 
     static func resume(_ session: Session, using agent: AgentDefinition) async throws {
-        let command = try command(for: session, using: agent)
+        let command = command(for: session, using: agent)
         let cwd = session.cwd
         let ghostty = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.mitchellh.ghostty") != nil
         let source: String
         if ghostty {
             // 让 Ghostty 正常初始化登录 shell 和 shell integration，再像手动输入一样续接。
             guard command.rangeOfCharacter(from: .controlCharacters) == nil else {
-                throw LaunchError(message: "终端命令包含控制字符")
+                throw MicodError("终端命令包含控制字符")
             }
             source = """
                 tell application id "com.mitchellh.ghostty"
@@ -62,9 +58,9 @@ enum TerminalLauncher {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if output.contains("-1743") {
             let name = ghostty ? "Ghostty" : "终端"
-            throw LaunchError(message: "请在 系统设置 › 隐私与安全性 › 自动化 中允许 micod 控制\(name)。")
+            throw MicodError("请在 系统设置 › 隐私与安全性 › 自动化 中允许 micod 控制\(name)。")
         }
-        throw LaunchError(message: output.isEmpty ? "终端脚本执行失败（\(process.terminationStatus)）。" : output)
+        throw MicodError(output.isEmpty ? "终端脚本执行失败（\(process.terminationStatus)）。" : output)
     }
 
     private static func shellQuote(_ value: String) -> String {
@@ -76,10 +72,5 @@ enum TerminalLauncher {
             .replacingOccurrences(of: "\"", with: "\\\"")
             .replacingOccurrences(of: "\n", with: "\\n")
             .replacingOccurrences(of: "\r", with: "\\r") + "\""
-    }
-
-    struct LaunchError: LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
     }
 }

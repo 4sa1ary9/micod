@@ -279,8 +279,9 @@ private struct FixtureIndex {
     let library = fixture.library
     let space = try library.createWorkspace(name: "fixture", roots: [FixtureIndex.cwd])
     let other = try library.createWorkspace(name: "other", roots: ["/unrelated"])
-    #expect(try library.sessions(workspaceID: space.id).count == 4)
-    #expect(try library.sessions(unassignedOnly: true).map(\.cwd) == [""])
+    let groups = try library.sessionGroups()
+    #expect(groups[space.id]?.count == 4)
+    #expect(groups[nil]?.map(\.root.session.cwd) == [""])
     let main = FixtureIndex.claudeID
     let long = try library.search("当前目录", workspaceID: space.id, agent: "claude")
     #expect(!long.isEmpty)

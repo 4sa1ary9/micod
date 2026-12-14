@@ -2,11 +2,11 @@ import Foundation
 import GRDB
 import notify
 
-struct MicodError: LocalizedError {
-    let message: String
+public struct MicodError: LocalizedError {
+    public let message: String
 
-    init(_ message: String) { self.message = message }
-    var errorDescription: String? { message }
+    public init(_ message: String) { self.message = message }
+    public var errorDescription: String? { message }
 }
 
 public enum TaskStatus: String, Codable, Sendable, DatabaseValueConvertible {

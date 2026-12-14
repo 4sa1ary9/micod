@@ -112,9 +112,7 @@ extension SessionLibrary {
                     item.plan = try String.fetchOne(db, sql: """
                         SELECT title FROM plan WHERE chain_id = ? ORDER BY version DESC LIMIT 1
                         """, arguments: [item.id])
-                    let nodes = try Self.chainNodes(db, id: item.id, tasks: Self.chainTasks(db, id: item.id),
-                                                    plan: Self.confirmedPlan(db, id: item.id))
-                    item.nodes = nodes.map { "\($0.agent) · \($0.title)" }
+                    item.nodes = try Self.chainNodes(db, id: item.id).map { "\($0.agent) · \($0.title)" }
                 }
                 return item
             }
