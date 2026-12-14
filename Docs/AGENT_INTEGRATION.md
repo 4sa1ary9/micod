@@ -79,7 +79,7 @@
 
 - Claude Code 实测，交互 CLI 开着时 `-p --resume` 可以成功写入，但原进程下一轮仍从旧父节点写起，JSONL 出现两个相同 `parentUuid` 的分支。退出 CLI、从 micod 追加再重开 CLI，能读到新消息。桌面端的会话列表与 CLI 不完全相同，不能假定它能搜到 CLI 会话或自动刷新。检查 `~/.claude/sessions/*.json` 中的 `sessionId` 和存活的 PID，按 `entrypoint` 区分桌面端和 CLI。
 - Codex 实测，CLI 占用时 `exec resume` 报 `already has an active writer` 并退出。CLI 重开可读到 micod 创建的对话。app-server 可能在 CLI 退出后继续持有写锁。用 `lsof` 查 Codex 是否打开 `~/.codex/thread-writer-locks/<id>.lock`，仅有文件不代表占用。
-- 打开会话、原地追加前和启动终端前检查，Claude 恢复文件前也检查。检测到占用时阻止写入，不终止外部进程。检测是当前时点的快照，不保证跨进程互斥。OpenCode 和 Antigravity 暂无外部占用检测。
+- 打开会话、应用回到前台、原地追加前和启动终端前检查，Claude 恢复文件前也检查。检测到占用时阻止写入，不终止外部进程。检测是当前时点的快照，不保证跨进程互斥。OpenCode 和 Antigravity 暂无外部占用检测。
 
 ### 输入补全与本地能力
 
@@ -126,7 +126,7 @@ micod 启动的 Agent 进程默认临时挂上 `micod mcp`，不写各 Agent 的
 
 - 会话在 micod 中的 ID 为 `<agent>:<原生 ID>`，agent 取登记表的 id（Antigravity 为 `agy`）。
 - micod 派出的子会话（task 表中的 `child_session_id`），首条消息以子 Agent 前置说明开头，标题改用链路中的节点标题（方案节点标题，没有方案时取任务说明的第一句），与调用树一致。
-- 原生归档与 micod 的移除记录分开保存。Claude 桌面端只读 `~/Library/Application Support/Claude/claude-code-sessions/<账号>/<组织>/local_*.json`，`isArchived` 同时作用于 `cliSessionId` 和 `priorCliSessionIds`。不把 `spawnedFrom` 分叉当作子代理。纯 CLI 会话没有归档标记。
+- 原生归档与 micod 的移除记录分开保存。Claude 桌面端只读 `~/Library/Application Support/Claude/claude-code-sessions/<账号>/<组织>/local_*.json`，`isArchived` 同时作用于 `cliSessionId` 和 `priorCliSessionIds`。单个元数据文件不可读时跳过该文件，继续索引其他记录。不把 `spawnedFrom` 分叉当作子代理。纯 CLI 会话没有归档标记。
 - Codex 读取 `threads.archived`，OpenCode 以 `session_v2.time_archived` 非空为已归档。每次同步重新判断，正文未变也更新。Antigravity 两个库的 `status` 和二进制 `raw_summary` 未找到可确认的归档标记，暂不推断。
 - 从可见根会话递归纳入原生子代理。父会话缺失、被移除或归档时，整支子代理不可见。取消归档后仍尊重 micod 的移除记录。
 - Claude 被续接或分叉出的会话会复制子代理记录，agentId 会重复，所以子代理的原生 ID 带上父会话 ID。
@@ -134,7 +134,7 @@ micod 启动的 Agent 进程默认临时挂上 `micod mcp`，不写各 Agent 的
 - 用户消息去除独占一行的 `pasted_content` 包装标签，保留粘贴正文。
 - 各家消息的取舍：
   - **Claude**：只看 `type` 为 user / assistant 的行；跳过 `isMeta`、`isCompactSummary`、主会话文件中的 `isSidechain` 行，以及以 `<command-name>`、`<command-message>`、`<local-command-` 开头的用户行；以 `<task-notification>`、`<system-reminder>` 开头的用户行是 Claude Code 注入的通知，记为工具结果，不作为用户消息；空的 thinking（真实数据中常见，只有签名）不入库。体积很大的 `attachment`、`api-request` 行先按顶层 `type` 字段预判，不做 JSON 解码。
-  - **Codex**：只看 `response_item` 行。用户消息按 `internal_chat_message_metadata_passthrough.content_item_kinds` 只保留 `user.text` 段；没有该字段的旧数据，跳过 AGENTS.md、环境上下文、权限说明等段。`reasoning` 只取 `summary` 文本（只有加密内容时跳过）。`function_call` / `custom_tool_call` 为工具调用，对应的 `*_output` 为工具结果。子代理之间的 `agent_message` 是加密的，跳过。
+  - **Codex**：只看 `response_item` 行。用户消息按 `internal_chat_message_metadata_passthrough.content_item_kinds` 保留 `user.text` 和 `user.image`。没有该字段的旧数据跳过 AGENTS.md、环境上下文、权限说明等段。同一条用户消息的各段按顺序合并，图片显示为 `[图片]`，去掉图片包装标签。上一轮 `task_complete` 的 `turn_id` 作为整条消息的分叉锚点。`reasoning` 只取 `summary` 文本（只有加密内容时跳过）。`function_call` / `custom_tool_call` 为工具调用，对应的 `*_output` 为工具结果。子代理之间的 `agent_message` 是加密的，跳过。
   - **OpenCode**：`session_message` 中 type 为 user 的取 `data.text`；assistant 的正文在 `session_part`：`text`、`reasoning`、`tool`（`state.input` 为调用，`state.content` 或 `state.output` 为结果）。`synthetic`、`system`、`idle` 类型跳过。
   - **Antigravity**：只取元数据。桌面应用未运行时，库是 WAL 格式但没有 `-shm` / `-wal` 文件，`mode=ro` 打开会报 SQLITE_CANTOPEN，此时改用 `immutable=1` 打开。对话正文在两个目录各自的 `conversations/<id>.db` 中，以 protobuf 存储，第一版不解析；需要时可以参考 Codeg 的 `codeg-history/src/parsers/antigravity`（Apache-2.0）。
 - 存储文件不存在：视为未安装该 Agent，不算错误。文件存在但表或列不存在（例如文件名里的版本号 `state_5` 变了）：在设置的“索引”页显示“该 Agent 的存储格式已变化”，不影响其他 Agent。

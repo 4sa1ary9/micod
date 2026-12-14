@@ -6,6 +6,14 @@ struct MainWindow: View {
     @Bindable var model: AppModel
     @State private var showsInspector = true
 
+    private var detailTitle: String {
+        if model.showingChain { return "链路" }
+        guard let session = model.reading?.session else { return "会话" }
+        if session.nativeID.isEmpty { return "新会话 · " + URL(fileURLWithPath: session.cwd).lastPathComponent }
+        let workspace = model.groupsByID[session.id]?.root.session.workspaceID ?? session.workspaceID
+        return "工作区 · " + (model.workspaces.first { $0.id == workspace }?.name ?? "未归类")
+    }
+
     var body: some View {
         NavigationSplitView {
             SessionSidebar(model: model)
@@ -46,6 +54,7 @@ struct MainWindow: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(.background)
+            .navigationTitle(detailTitle)
         }
         .navigationSplitViewStyle(.balanced)
         .sheet(isPresented: $model.showSuggestions) { WorkspaceSuggestions(model: model) }
@@ -62,7 +71,11 @@ struct MainWindow: View {
                     HStack {
                         Button("自动生成", systemImage: "sparkles") { model.nameTitles(target) }
                             .disabled(model.namingProcess != nil)
-                        if model.namingProcess != nil { ProgressView().controlSize(.small) }
+                        if model.namingProcess != nil {
+                            ProgressView().controlSize(.small)
+                            Text(model.namingTarget == target ? "正在生成标题…" : "等待后台起名完成…")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         Spacer()
                         Button("取消", role: .cancel) { model.renameTarget = nil }.keyboardShortcut(.cancelAction)
                         Button("保存") { model.rename(target) }

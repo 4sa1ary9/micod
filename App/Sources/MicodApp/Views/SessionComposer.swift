@@ -202,19 +202,20 @@ struct SessionComposer: View {
     @State private var lookupError: String?
     @State private var occupied: String?
     @State private var checking = false
+    @State private var sendAfterCheck = false
     @State private var completion = PromptCompletion()
     @State private var showingCapabilities = false
 
     private var appends: Bool { draft.destination == nil || draft.destination == .append }
 
-    private func checkWriter(send: Bool = false) async {
+    private func checkWriter() async {
         guard !checking else { return }
         checking = true
-        defer { checking = false }
+        defer { checking = false; sendAfterCheck = false }
         let writer = appends ? await session.externalWriter() : nil
-        guard !Task.isCancelled, app.sessionID == session.id || session.nativeID.isEmpty else { return }
+        guard !Task.isCancelled, app.reading?.session.id == session.id else { return }
         occupied = writer
-        if send, writer == nil, reason == nil { draft.send(reading, app: app) }
+        if sendAfterCheck, writer == nil, reason == nil { draft.send(reading, app: app) }
     }
 
     private var session: Session { reading.session }
@@ -230,9 +231,10 @@ struct SessionComposer: View {
     }
 
     private func submit() {
-        guard reason == nil, !checking, !appends || occupied == nil else { return }
+        guard reason == nil, !sendAfterCheck else { return }
         completion.close()
-        Task { await checkWriter(send: true) }
+        sendAfterCheck = true
+        if !checking { Task { await checkWriter() } }
     }
 
     var body: some View {
@@ -326,7 +328,7 @@ struct SessionComposer: View {
                     }
                 }
                 let running = draft.running != nil
-                let disabled = !running && (checking || (occupied != nil && appends) || reason != nil
+                let disabled = !running && (sendAfterCheck || reason != nil
                     || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button {
                     if running { draft.stop() } else { submit() }
@@ -361,6 +363,9 @@ struct SessionComposer: View {
                 PromptCatalog(agent: session.agent, cwd: session.cwd)
             }.value
             if !Task.isCancelled { completion.loaded(catalog, session: session) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if reason == nil, appends { Task { await checkWriter() } }
         }
         .task(id: draft.destination) {
             if reason == nil { await checkWriter() }

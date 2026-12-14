@@ -14,7 +14,7 @@ public enum SessionOrigin: String, Sendable, DatabaseValueConvertible {
 }
 
 public struct Session: Sendable, Identifiable, Equatable {
-    public var id: String { "\(agent):\(nativeID)" }
+    public var id: String { nativeID.isEmpty ? "\(agent):pending:\(cwd)" : "\(agent):\(nativeID)" }
     public let agent: String
     public let nativeID: String
     public internal(set) var workspaceID: String?

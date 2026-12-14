@@ -150,10 +150,18 @@ extension SessionLibrary {
         }
     }
 
+    private static let excludedSessionsSQL = """
+        SELECT session_id FROM hidden_session UNION
+        SELECT id FROM session WHERE id NOT IN (SELECT id FROM visible_session)
+        """
+
     static let chainSummariesSQL = """
-        WITH activity AS (
+        WITH visible_tasks AS (
+            SELECT rowid AS ordinal, chain_id, status, ended_at FROM task
+            WHERE child_session_id IS NULL OR agent || ':' || child_session_id NOT IN (\(excludedSessionsSQL))
+        ), activity AS (
             SELECT chain_id, count(*) AS task_count, max(status = 'running') AS running, max(status = 'queued') AS queued
-            FROM task GROUP BY chain_id
+            FROM visible_tasks GROUP BY chain_id
         ), pending AS (
             SELECT DISTINCT chain_id FROM plan WHERE status = 'pending'
         )
@@ -168,8 +176,8 @@ extension SessionLibrary {
         FROM display_chain c LEFT JOIN activity a ON a.chain_id = c.id
         LEFT JOIN pending p ON p.chain_id = c.id
         LEFT JOIN task finished ON finished.rowid = (
-            SELECT rowid FROM task WHERE chain_id = c.id AND status IN ('done', 'failed', 'canceled')
-            ORDER BY ended_at DESC, rowid DESC LIMIT 1
+            SELECT ordinal FROM visible_tasks WHERE chain_id = c.id AND status IN ('done', 'failed', 'canceled')
+            ORDER BY ended_at DESC, ordinal DESC LIMIT 1
         )
         """
 
@@ -204,10 +212,7 @@ extension SessionLibrary {
             SELECT s.* FROM manual_link l JOIN visible_session s ON s.id = l.session_id
             WHERE l.chain_id = ? ORDER BY s.started_at, s.id
             """, arguments: [id]).map(Session.init)
-        let excluded = try Set(String.fetchAll(db, sql: """
-            SELECT session_id FROM hidden_session UNION
-            SELECT id FROM session WHERE id NOT IN (SELECT id FROM visible_session)
-            """))
+        let excluded = try Set(String.fetchAll(db, sql: excludedSessionsSQL))
         var visible = groupNodes(tasks: tasks, plan: plan)
         // 保留原有的节点次序，隐藏节点的下级委派接到它原来的位置。
         for node in visible where node.sessionID.map(excluded.contains) == true {

@@ -128,7 +128,7 @@ enum AgentSetup {
             for name in ["opencode.json", "opencode.jsonc"] {
                 let file = directory.appending(path: name)
                 guard let data = try readConfig(file) else { continue }
-                if let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                if let json = (try? JSONSerialization.jsonObject(with: data, options: .json5Allowed)) as? [String: Any] {
                     let mcp = json["mcp"] as? [String: Any]
                     if (mcp?["servers"] as? [String: Any])?["micod"] != nil {
                         return .registered(file: file, key: "mcp.servers.micod")

@@ -40,7 +40,6 @@ struct ChainView: View {
                     compactChart.transition(.opacity.combined(with: .offset(y: -6)))
                 }
             }
-            .navigationTitle(compact ? "micod" : "链路")
         }
     }
 
@@ -55,7 +54,7 @@ struct ChainView: View {
 
     @ViewBuilder
     private var chart: some View {
-        let group = model.sessionGroups.values.joined().first { $0.id == chain.summary.id }
+        let group = model.groupsByID[chain.summary.id]
         let rows = group?.subagentRows(expanded: model.expandedSubagents) ?? [:]
         switch presentation.wrappedValue {
         case .tree:
@@ -78,6 +77,13 @@ struct ChainView: View {
                     }
                     .fixedSize().padding(.horizontal, 7).padding(.vertical, 4)
                     .background(.primary.opacity(0.045), in: Capsule())
+                    if !chain.nativeOnly {
+                        Button("进入全尺寸链路视图", systemImage: "arrow.up.left.and.arrow.down.right") {
+                            model.openChain(id: chain.summary.id)
+                        }
+                        .labelStyle(.iconOnly).buttonStyle(.plain)
+                        .frame(width: 20, height: 22).help("进入全尺寸链路视图")
+                    }
                     Button {
                         withAnimation(reduceMotion ? nil : .smooth(duration: 0.26)) { collapsed.toggle() }
                     } label: {
@@ -190,6 +196,20 @@ extension Path {
     }
 }
 
+struct LaneDuration: View {
+    let seconds: TimeInterval
+
+    var body: some View {
+        let value = Int(seconds)
+        let label = value >= 3600 ? "\(value / 3600)时\(value / 60 % 60)分"
+            : value >= 60 ? "\(value / 60)分\(value % 60)秒" : value > 0 ? "\(value)秒" : "<1秒"
+        Text(label).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            .lineLimit(1).minimumScaleFactor(0.8)
+            .frame(width: 48, alignment: .trailing)
+            .allowsHitTesting(false)
+    }
+}
+
 struct SubagentList: View {
     let model: AppModel
     let rows: [SessionGroup.SubagentRow]
@@ -247,6 +267,11 @@ struct SubagentList: View {
                             .onTapGesture { model.openSession(row.id) }
                             .help(row.session.title)
                             .offset(x: timeline.labelWidth + start)
+                    }
+                }
+                .overlay(alignment: .trailing) {
+                    if timeline != nil, row.depth > 0, row.session.updatedAt > row.session.startedAt {
+                        LaneDuration(seconds: row.session.updatedAt - row.session.startedAt)
                     }
                 }
                 .background {

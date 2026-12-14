@@ -223,3 +223,23 @@ private func populateChains(_ store: TaskStore) throws {
     #expect(try library.chainDetail(id: "c")?.tasks.count == 5)
     #expect(try library.sessionGroups()[nil]?.contains { $0.root.id == a.id } == true)
 }
+
+@Test func excludedSessionsDoNotDetermineChainStatus() throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let store = try TaskStore(home: home.url)
+    try populateChains(store)
+    let library = try SessionLibrary(environment: home.environment)
+    try library.setHidden(true, id: "codex:codex-session")
+    #expect(try library.chainDetail(id: "c")?.summary.status == .queued)
+    try store.pool.write { db in
+        try db.execute(sql: """
+            UPDATE task SET status = 'canceled' WHERE chain_id = 'peer';
+            INSERT INTO session(id, agent, native_id, cwd, title, started_at, updated_at, origin, source_path, message_count, archived)
+            VALUES ('codex:peer-session', 'codex', 'peer-session', '', '已归档', 1, 2, 'launched', '', 0, 1)
+            """)
+    }
+    let summary = try #require(try library.chainDetail(id: "peer")?.summary)
+    #expect(summary.status == .idle)
+    #expect(summary.taskCount == 0)
+}

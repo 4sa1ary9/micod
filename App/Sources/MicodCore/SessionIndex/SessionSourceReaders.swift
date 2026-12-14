@@ -9,7 +9,7 @@ extension SessionSources {
             for account in try children(of: claudeDesktop) where account.hasDirectoryPath {
                 for organization in try children(of: account) where organization.hasDirectoryPath {
                     for file in try children(of: organization) where file.lastPathComponent.hasPrefix("local_") && file.pathExtension == "json" {
-                        let meta = try historyObject(Data(contentsOf: file))
+                        guard let meta = try? historyObject(Data(contentsOf: file)) else { continue }
                         guard meta["isArchived"] as? Bool == true else { continue }
                         if let id = meta["cliSessionId"] as? String { archived.insert(id) }
                         archived.formUnion(meta["priorCliSessionIds"] as? [String] ?? [])
@@ -224,21 +224,40 @@ extension SessionSources {
                 guard role == "user" || role == "assistant" else { return }
                 let metadata = payload["internal_chat_message_metadata_passthrough"] as? HistoryJSON
                 let kinds = metadata?["content_item_kinds"] as? [Any]
-                for (index, part) in (payload["content"] as? [HistoryJSON] ?? []).enumerated() {
-                    guard let text = part["text"] as? String else { continue }
-                    if role == "user", part["type"] as? String == "input_text" {
-                        if let kinds {
-                            guard index < kinds.count, kinds[index] as? String == "user.text" else { continue }
-                        } else {
-                            let prefixes = ["# AGENTS.md instructions", "<environment_context>", "<user_instructions>",
-                                            "<permissions instructions>"]
-                            guard !prefixes.contains(where: text.hasPrefix) else { continue }
-                        }
-                        transcript.append(.user, .text, text, at: ts, forkAfterID: completedTurn)
-                        completedTurn = nil
-                    } else if role == "assistant", part["type"] as? String == "output_text" {
-                        transcript.append(.assistant, .text, text, at: ts)
+                let parts = payload["content"] as? [HistoryJSON] ?? []
+                if role == "assistant" {
+                    for part in parts where part["type"] as? String == "output_text" {
+                        transcript.append(.assistant, .text, part["text"] as? String, at: ts)
                     }
+                    return
+                }
+                var fragments: [String] = []
+                for (index, part) in parts.enumerated() {
+                    let image = part["type"] as? String == "input_image"
+                    if let kinds {
+                        guard index < kinds.count, kinds[index] as? String == (image ? "user.image" : "user.text") else { continue }
+                    }
+                    if image {
+                        fragments.append("[图片]")
+                        continue
+                    }
+                    guard part["type"] as? String == "input_text", let text = nonempty(part["text"] as? String) else { continue }
+                    if kinds == nil {
+                        let prefixes = ["# AGENTS.md instructions", "<environment_context>", "<user_instructions>",
+                                        "<permissions instructions>"]
+                        if prefixes.contains(where: text.hasPrefix) { continue }
+                    }
+                    if text == "</image>" || (text.hasPrefix("<image name=") && text.hasSuffix(">")) { continue }
+                    // Codex 桌面端带附件时，在正文前加了一段附件清单，只保留“My request”之后的正文。
+                    if text.contains("# Files mentioned by the user:"), let request = text.range(of: "## My request:") {
+                        fragments.append(text[request.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines))
+                        continue
+                    }
+                    fragments.append(text)
+                }
+                if !fragments.isEmpty {
+                    transcript.append(.user, .text, fragments.joined(separator: "\n"), at: ts, forkAfterID: completedTurn)
+                    completedTurn = nil
                 }
             case "reasoning":
                 transcript.append(.assistant, .thinking, historyText(payload["summary"]), at: ts)

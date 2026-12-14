@@ -151,7 +151,7 @@ struct SessionReader: View {
                                         ChainView(model: model, chain: chain, compactHeight: chartHeight, chartOnly: true)
                                             .frame(width: chartOnRight ? 300 : 240)
                                     }
-                                    .padding(.top, 124)
+                                    .padding(.top, chartHeight / 2 + 64)
                                     .frame(maxWidth: .infinity, alignment: chartOnRight ? .trailing : .leading)
                             } else {
                                 panel(chain, width: cardWidth, chartHeight: chartHeight)
@@ -306,6 +306,15 @@ struct SessionReader: View {
                 .padding(.vertical, 20)
                 .frame(maxWidth: .infinity)
             }
+            .mask {
+                VStack(spacing: 0) {
+                    Color.black
+                    if draft != nil {
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 14)
+                    }
+                }
+            }
             .task(id: draft?.turn?.user?.ts) {
                 guard draft?.turn != nil, target == nil || draft?.running != nil else { return }
                 await Task.yield()
@@ -357,8 +366,10 @@ struct SessionReader: View {
                 .help(session.cwd)
             if !session.sourcePath.isEmpty {
                 time("开始", value: session.startedAt, compact: compact).layoutPriority(1)
+                if compact { Text("–") }
                 time("最后活动", value: session.updatedAt, compact: compact).layoutPriority(1)
                 if session.agent != "agy" {
+                    Text("·")
                     Text("\(session.messageCount) 条消息").layoutPriority(1)
                 }
             }
@@ -574,8 +585,12 @@ struct SessionReader: View {
     }
 
     private func time(_ title: String, value: TimeInterval, compact: Bool) -> some View {
-        let formatted = value > 0 ? Date(timeIntervalSince1970: value)
-            .formatted(date: compact ? .omitted : .abbreviated, time: .shortened) : "—"
+        let date = Date(timeIntervalSince1970: value)
+        let sameDay = Calendar.current.isDate(Date(timeIntervalSince1970: session.startedAt),
+                                              inSameDayAs: Date(timeIntervalSince1970: session.updatedAt))
+        let formatted = compact && !sameDay
+            ? date.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute())
+            : date.formatted(date: compact ? .omitted : .abbreviated, time: .shortened)
         return Text(compact ? formatted : "\(title) \(formatted)")
             .help("\(title) \(messageTime(value))")
             .accessibilityLabel("\(title) \(messageTime(value))")

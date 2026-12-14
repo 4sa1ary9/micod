@@ -24,6 +24,8 @@ final class AppModel {
     private(set) var activityError: String?
     private(set) var workspaces: [Workspace] = []
     private(set) var sessionGroups: [String?: [SessionGroup]] = [:]
+    // 会话和编排共用查询入口，原生会话 ID 带有 Agent 前缀。
+    private(set) var groupsByID: [String: SessionGroup] = [:]
     var expandedSubagents: Set<String> = []
     private(set) var chain: ChainDetail?
     private(set) var selectedNodeID: String?
@@ -67,6 +69,7 @@ final class AppModel {
         didSet { UserDefaults.standard.set(namingResult, forKey: "namingResult") }
     }
     private(set) var namingProcess: Runner.Turn?
+    private(set) var namingTarget: TitleTarget?
     private(set) var namingPaused = false
     var renameTarget: TitleTarget?
     var renameText = ""
@@ -265,7 +268,7 @@ final class AppModel {
         }
         do {
             let draft = try drafts[pending.id] ?? SessionDraft(agent: agent)
-            if let previous = reading?.session, previous.nativeID.isEmpty, previous.id != pending.id {
+            if let previous = reading?.session, previous.nativeID.isEmpty, previous.cwd == cwd, previous.id != pending.id {
                 guard drafts[previous.id]?.running == nil else { return }
                 draft.text = drafts.removeValue(forKey: previous.id)?.text ?? ""
             }
@@ -430,11 +433,12 @@ final class AppModel {
         if !automatic, target == nil { namingPaused = false }
         let ordered = namingOrder.compactMap { agents[$0] }
         let process = Runner.Turn()
+        namingTarget = target
         namingProcess = process
         let models = titleModels
         let effort = codexNamingEffort
         Task {
-            defer { namingProcess = nil }
+            defer { namingProcess = nil; namingTarget = nil }
             do {
                 let result = try await Task.detached(priority: .utility) {
                     try library.generateTitles(using: ordered, models: models, codexEffort: effort,
@@ -484,9 +488,7 @@ final class AppModel {
             deletingID = session.id
         }
         let sources = sources
-        let visible = sessionGroups.values.joined().filter { group in
-            group.sessions.contains { $0.id == session.id }
-        }.first.map { group in
+        let visible = groupsByID[session.id].map { group in
             (sessionGroups[group.root.session.workspaceID] ?? []).flatMap(\.sessions)
         } ?? []
         let index = visible.firstIndex(of: session) ?? 0
@@ -592,12 +594,23 @@ final class AppModel {
                 self.statuses = Dictionary(uniqueKeysWithValues: statuses.map { ($0.agent, $0) })
                 installedAgents = installed
                 hiddenSessions = hidden
-                if sessionGroups != groups { sessionGroups = groups }
+                let previous = sessionID.flatMap { groupsByID[$0] }
+                if sessionGroups != groups {
+                    sessionGroups = groups
+                    var lookup: [String: SessionGroup] = [:]
+                    for group in groups.values.joined() {
+                        if let id = group.chainID { lookup[id] = group }
+                        for session in group.sessions { lookup[session.id] = group }
+                    }
+                    groupsByID = lookup
+                }
                 isLoadingGroups = false
                 applyWorkspaces(workspaces)
                 loadChain()
                 loadSearch()
-                if !showingChain { loadReading() }
+                if !showingChain, let id = sessionID, reading == nil || previous != groupsByID[id] {
+                    loadReading()
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 isLoadingGroups = false
@@ -699,7 +712,7 @@ final class AppModel {
             return
         }
         isLoadingSession = reading == nil
-        let group = sessionGroups.values.joined().first { $0.sessions.contains { $0.id == id } }
+        let group = groupsByID[id]
         readingTask = Task {
             do {
                 let reading = try await Task.detached(priority: .userInitiated) {

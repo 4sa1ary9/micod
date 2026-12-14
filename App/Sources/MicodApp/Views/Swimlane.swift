@@ -14,7 +14,7 @@ struct Swimlane: View {
     private let rulerHeight: CGFloat = 32
     private let rowHeight: CGFloat = 40
     private let barHeight: CGFloat = 26
-    private let rightPadding: CGFloat = 42
+    private let rightPadding: CGFloat = 56
     private let unit: CGFloat = 4
     private var origin: Date {
         let start = rows.values.joined().map(\.session.startedAt).min()
@@ -57,7 +57,7 @@ struct Swimlane: View {
     }
 
     var body: some View {
-        if chain.tasks.contains(where: { $0.status == .running }) {
+        if chain.summary.status == .running {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 timeline(now: context.date.timeIntervalSince(origin))
             }
@@ -111,7 +111,7 @@ struct Swimlane: View {
             var extra: CGFloat = 0
             for (node, rounds) in nodes {
                 let spans = rounds.map { $0.1 }
-                let row = hasChildren ? occupied.count : occupied.firstIndex { existing in
+                let row = compact || hasChildren ? occupied.count : occupied.firstIndex { existing in
                     !spans.contains { next in existing.contains { $0.overlaps(next) } }
                 } ?? occupied.count
                 if row == occupied.count { occupied.append([]) }
@@ -196,9 +196,11 @@ struct Swimlane: View {
             }
             laneLabel(agent: chain.rootAgent, root: true)
                 .position(x: labelWidth / 2, y: rootY)
-            ForEach(layout.lanes) { lane in
-                laneLabel(agent: lane.agent)
-                    .position(x: labelWidth / 2, y: lane.top + rowHeight / 2)
+            if !compact {
+                ForEach(layout.lanes) { lane in
+                    laneLabel(agent: lane.agent)
+                        .position(x: labelWidth / 2, y: lane.top + rowHeight / 2)
+                }
             }
 
             let rootWidth = max(20, layout.rootEnd * pointsPerSecond)
@@ -219,6 +221,19 @@ struct Swimlane: View {
             }
             ForEach(layout.bars) { item in
                 let width = max(20, (item.span.end - item.span.start) * pointsPerSecond)
+                if compact, item.task?.id == item.node.rounds.first?.id {
+                    HStack(spacing: 4) {
+                        AgentBadge(agent: item.node.agent, model: model, size: 14)
+                        Text(item.node.title).font(.caption).lineLimit(1).truncationMode(.middle)
+                    }
+                    .frame(width: labelWidth - 8, alignment: .leading)
+                    .help(item.node.title)
+                    .position(x: labelWidth / 2, y: item.y)
+                }
+                if compact, item.task?.id == item.node.rounds.last?.id, item.span.end > item.span.start {
+                    LaneDuration(seconds: item.span.end - item.span.start)
+                        .position(x: plotWidth - 24, y: item.y)
+                }
                 let deviation = chain.deviationDescription(for: item.node, model: model)
                 let selectedRound = model.selectedRoundID ?? item.node.rounds.last?.id
                 let session = chain.sessionID(for: item.node.id)
@@ -231,7 +246,7 @@ struct Swimlane: View {
                 .disabled(compact && session == nil)
                 .contextMenu { SessionActions(model: model, sessionID: session) }
                 .help(item.task?.prompt ?? item.node.title)
-                .position(x: x(item.span.start) + width / 2, y: item.y)
+                .position(x: min(x(item.span.start), x(layout.duration) - width) + width / 2, y: item.y)
             }
             if let now = layout.now {
                 Rectangle()

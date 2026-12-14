@@ -420,3 +420,34 @@ private struct FixtureIndex {
     #expect(try library.sessionGroups().values.joined().allSatisfy { $0.root.session.agent != "codex" })
     #expect(try library.session(id: "codex:side") == nil)
 }
+
+@Test func codexKeepsImagesAndForkPointInOneUserMessage() throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let fixture = try FixtureIndex(home)
+    _ = try fixture.sync()
+    let session = try #require(try fixture.library.session(id: FixtureIndex.codexID))
+    let file = try FileHandle(forWritingTo: URL(fileURLWithPath: session.sourcePath))
+    try file.seekToEnd()
+    let row = #"""
+    {"timestamp":"2026-12-11T16:43:15.000Z","type":"response_item","payload":{"type":"message","role":"user","internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text","user.image","user.text","user.text","user.text"]},"content":[{"type":"input_text","text":"<image name=[Image #1] path=\"/tmp/image.png\">"},{"type":"input_image"},{"type":"input_text","text":"</image>"},{"type":"input_text","text":"\n# Files mentioned by the user:\n\n## image.png: /tmp/image.png\n\n## My request:\n第一段\n"},{"type":"input_text","text":"第二段"}]}}
+    """#
+    try file.write(contentsOf: Data(("\n" + row + "\n").utf8))
+    try file.close()
+    _ = try fixture.sync()
+    let messages = try fixture.library.messages(sessionID: session.id)
+    #expect(messages.count == session.messageCount + 1)
+    #expect(messages.last?.text == "[图片]\n第一段\n第二段")
+    #expect(messages.last?.forkAfterID == "turn-fixture-2")
+}
+
+@Test func malformedDesktopFileDoesNotBlockClaudeIndex() throws {
+    let home = TestHome()
+    defer { home.remove() }
+    let fixture = try FixtureIndex(home)
+    let directory = fixture.indexer.sources.claudeDesktop.appending(path: "account/org")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try Data("{".utf8).write(to: directory.appending(path: "local_partial.json"))
+    _ = try fixture.sync()
+    #expect(try fixture.library.session(id: FixtureIndex.claudeID)?.title == "Codex 列目录验收")
+}

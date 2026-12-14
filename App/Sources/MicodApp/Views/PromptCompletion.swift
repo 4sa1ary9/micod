@@ -93,13 +93,7 @@ final class PromptCompletion {
             close()
             return true
         }
-        guard choices.indices.contains(index) else {
-            if selector == #selector(NSResponder.insertNewline(_:)) {
-                close()
-                return true
-            }
-            return false
-        }
+        guard choices.indices.contains(index) else { return false }
         switch selector {
         case #selector(NSResponder.moveUp(_:)): index = max(0, index - 1)
         case #selector(NSResponder.moveDown(_:)): index = min(choices.count - 1, index + 1)

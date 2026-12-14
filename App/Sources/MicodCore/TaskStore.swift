@@ -350,6 +350,9 @@ struct TaskStore: Sendable {
                     SELECT s.* FROM display_session s JOIN visible v ON v.id = s.id;
                 """)
         }
+        migrator.registerMigration("codex-user-message-text") { db in
+            try db.execute(sql: "DELETE FROM session_file_position WHERE session_id IN (SELECT id FROM session WHERE agent = 'codex')")
+        }
         return migrator
     }
 }

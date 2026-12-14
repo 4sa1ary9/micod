@@ -86,13 +86,6 @@ public struct SessionLibrary: Sendable {
         }
     }
 
-    public func reclassifySessions() throws {
-        try withIndexLock {
-            let assignments = try reassignedSessions(workspaces())
-            try store.write { try Self.assignWorkspaces(assignments, in: $0) }
-        }
-    }
-
     /// Pass nil for all workspaces or set unassignedOnly to list sessions with no workspace.
     public func sessions(
         workspaceID: String? = nil, agent: String? = nil, unassignedOnly: Bool = false

@@ -36,7 +36,7 @@ struct SessionSidebar: View {
 
     private func dropTarget(at point: CGPoint, excluding source: String) -> SessionGroup? {
         guard let id = sessionFrames.first(where: { $0.key != source && $0.value.contains(point) })?.key else { return nil }
-        return model.sessionGroups.values.joined().first { $0.root.id == id }
+        return model.groupsByID[id]
     }
 
     private func draggableRow(_ node: SessionGroup.Node, now: Date, pinned: Bool = false) -> some View {
@@ -104,6 +104,7 @@ struct SessionSidebar: View {
             .onEnded { value in
                 guard let drop = insertion(id, at: value.location) else { return }
                 let destination = drop.inside ? drop.id : parent(of: drop.id)
+                let grouping = drop.inside || destination != parent(of: id)
                 var ids = orderedIDs.filter { $0 != id }
                 let index = ids.firstIndex(of: drop.id) ?? ids.count
                 ids.insert(id, at: drop.inside ? ids.count : index + (drop.after ? 1 : 0))
@@ -114,7 +115,7 @@ struct SessionSidebar: View {
                         folders[i].collapsed = false
                     }
                 }
-                saveOrder(ids)
+                if !workspaceOrder.isEmpty || !grouping { saveOrder(ids) }
             }
     }
 
@@ -301,7 +302,7 @@ struct SessionSidebar: View {
                 } else {
                     let order = [folder.id] + orderedIDs
                     folders.append(Folder(id: folder.id, name: name))
-                    saveOrder(order)
+                    if !workspaceOrder.isEmpty { saveOrder(order) }
                 }
             }
             .disabled(name.isEmpty).keyboardShortcut(.defaultAction)
@@ -345,9 +346,9 @@ struct SessionSidebar: View {
 
     private var pinnedSessions: [SessionGroup.Node] {
         model.pinnedSessionIDs.compactMap { id in
-            model.sessionGroups.values.joined().first {
-                $0.chainID == nil && $0.root.id == id && (model.agent == nil || $0.root.session.agent == model.agent)
-            }?.root
+            guard let group = model.groupsByID[id], group.chainID == nil, group.root.id == id,
+                  model.agent == nil || group.root.session.agent == model.agent else { return nil }
+            return group.root
         }
     }
 
@@ -969,7 +970,9 @@ struct ChainActions: View {
     let chainID: String
 
     var body: some View {
-        if let group = model.sessionGroups.values.joined().first(where: { $0.chainID == chainID }) {
+        if let group = model.groupsByID[chainID], group.chainID == nil {
+            SessionActions(model: model, sessionID: group.root.id)
+        } else if let group = model.groupsByID[chainID] {
             Button("打开主会话", systemImage: "bubble.left") { model.openSession(group.root.id) }
             Button("显示编排", systemImage: "list.bullet") { model.openOrchestration(group) }
             if model.chainID != chainID {
@@ -987,7 +990,7 @@ struct SessionActions: View {
 
     var body: some View {
         if let sessionID,
-           let group = model.sessionGroups.values.joined().first(where: { $0.sessions.contains { $0.id == sessionID } }),
+           let group = model.groupsByID[sessionID],
            let session = group.sessions.first(where: { $0.id == sessionID }) {
             actions(session, group: group)
         }
